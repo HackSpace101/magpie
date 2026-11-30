@@ -236,6 +236,7 @@ var cliForRoute = map[string]string{
 	"GET /api/usage":                       "magpie usage",
 	"GET /api/usage/quotas":                "magpie quota",
 	"GET /api/usage/quotas/history":        "magpie quota history",
+	"POST /api/usage/plugin-action":        "magpie quota action",
 	"GET /api/usage/requests.csv":          "magpie usage --csv",
 	"POST /api/usage/workbuddy-checkin":    "magpie accounts checkin",
 	"GET /api/update":                      "magpie update check",
@@ -299,8 +300,9 @@ var notYet = map[string]string{
 	"POST /api/settings/agent-telemetry":         A,  // api.go
 	"POST /api/settings/bark":                    S2, // api.go: Bark server, key and daily time
 	"POST /api/bark/test":                        S2, // api.go: a test push to Bark
-	"POST /api/settings/alert-channels":          S2, // api.go: Telegram's bot token and chat, Discord's webhook
-	"POST /api/alert-channels/test":              S2, // api.go: a test message to Telegram or Discord
+	"POST /api/settings/alert-channels":          S2, // api.go: Telegram's bot token, chat and Bot API server, Discord's webhook, Pushover's token and user key
+	"POST /api/alert-channels/test":              S2, // api.go: a test message to Telegram, Discord or Pushover
+	"POST /api/settings/update-hook":             S2, // api.go: the update webhook a container calls, and its token; MAGPIE_UPDATE_HOOK and MAGPIE_UPDATE_HOOK_TOKEN set it from a compose file
 	"POST /api/settings/allowips":                S2, // api.go
 	"POST /api/settings/bare-ids":                S2, // api.go
 	"POST /api/settings/busy-load":               S2, // api.go

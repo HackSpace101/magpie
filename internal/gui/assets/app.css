@@ -814,8 +814,15 @@ body.window .row .ic { width: 22px; height: 22px; }
    An engine without :has() drops the rule and keeps every icon centred.
    A Usage row's logo keeps its own 4px, held to its name's own letters
    (usage-row-logo-top.test.cjs). icon-text-top.test.cjs finds such rows by
-   their geometry, on every page. */
-:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo, .who) { align-self: flex-start; }
+   their geometry, on every page.
+   The words go up only with an icon beside them: a row with none keeps
+   them centred. A Settings row's line rests out of sight
+   (settingshints.js), so its name is one line beside a taller control,
+   and held at the top it sat 4.4px over the row's middle (selenoskia on
+   X, 11-30: 「设置中选项文本有的垂直居中，有的是歪的」;
+   settings-name-centre.test.cjs). */
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo) { align-self: flex-start; }
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)):has(> :is(.ic, .pm-logo, .ag-handle)) > .who { align-self: flex-start; }
 .row:not(.stat):has(> .who > .sub:not(:empty), > .who.with-models) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
 :is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--muted); }
@@ -1358,6 +1365,12 @@ body.panel .row.pref.flash { border-radius: 10px; }
 :root[data-colorblind="1"] :is(.qc-line, .qc-dash)[data-series="6"] { stroke-dasharray: 12 4 3.5 4 3.5 4; }
 .quota-resets { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .quota-resets .text { margin-left: auto; flex: none; font-size: 11px; padding: 2px 7px; }
+/* a plugin card's own buttons (cardactions.js): to the right, wrapping
+   when the card is narrow, the plugin's labels kept to one line each */
+.quota-acts, .pq-acts { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+.quota-acts .text, .pq-acts .pq-use { margin-left: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pq-resets + .pq-acts { margin-top: 5px; padding-top: 0; border-top: 0; }
+.card-act-ask .card-act-who { color: var(--muted); }
 /* a remote magpie's gateway key (#1547): its cycle, calls, used up */
 .quota-keyline { margin-top: 7px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .quota-keyline.spent { color: var(--red); }
@@ -1764,10 +1777,16 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-rank .rk.on { background: var(--accent-soft); }
 .led-rank .rk.plain { cursor: default; }
 .led-rank .rk.plain:hover { background: transparent; }
-.led-rank .rk-a { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; }
+/* a name keeps its model whole beside the figure, " · provider" cut first;
+   a model too long for both keeps the line, and the figure goes under it
+   (tmr11235 on X: the model was cut to "claud…"). The provider's part is
+   0 wide to the name's own size, so the name is never less than its model */
+.led-rank .rk-a { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 7px; min-width: 0; font-size: 12px; }
 .led-rank .rk-sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .led-rank .rk-a .ic { width: 13px; height: 13px; flex: none; }
-.led-rank .rk-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.led-rank .rk-nm { display: flex; flex: 1 1 0; max-width: calc(100% - 35px); font-weight: 500; }
+.led-rank .rk-nm > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.led-rank .rk-nm > .rk-at { width: 0; flex-grow: 1; white-space: pre; }
 .led-rank .rk-val { margin-left: auto; padding-left: 8px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .led-rank .rk-bar { height: 4px; margin: 5px 0 4px 15px; border-radius: 2px; background: var(--pill); overflow: hidden; }
 .led-rank .rk.on .rk-bar { background: var(--card); }
@@ -4614,6 +4633,11 @@ img.nav-ic { border-radius: 3px; object-fit: contain; }
 /* Keep export consent readable, and give collector URLs their own line. */
 #otelList .row .sub { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 #otelList .row { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
+/* its name stays on the row's middle: its line under it rests out of sight
+   at rest (settingshints.js), leaving one line beside the switch, and at
+   the top it sat 4.4px high (settings-name-centre.test.cjs). With the line
+   in sight the words are the row's tallest part, where the two meet. */
+#otelList .row > .who { align-self: center; }
 #otelList .otel-stacked { flex-wrap: wrap; gap: 8px; }
 #otelList .otel-stacked > .who { flex-basis: 100%; }
 #otelList .otel-stacked > .val { width: 100%; max-width: none; margin-left: 0; }

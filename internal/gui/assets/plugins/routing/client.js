@@ -713,7 +713,7 @@ function routingPage(part) {
       cache: ["cache-hit", "Cache", prompt ? hitPct(read / prompt) : "—",
         tipLines(hitTip(read, prompt), t("Cache hit rate") + ": " + t("The share of the prompt read from the cache"))],
       speed: ["speed", "Speed", speed ? speed.text : "—", speed?.title ||
-        t("All output tokens the vendor counted, reasoning and tool calls included, a second from the first output to the end, over the streamed replies") + ". " + t("A reply that reasoned with no sign in its stream of when counts only its answer, from its first text")],
+        t("All output tokens the vendor counted, reasoning and tool calls included, a second from the first output to the end, over the streamed replies") + ". " + t("A reply whose stream didn't show its reasoning being written is timed from when its request went out")],
       cost: ["cost", "Cost", routeCost(r), [r.priced ? costNote() : routeCredits([r]) ? "" : t("No known price or token counts for this request"), routeCredits([r]) ? creditsNote() : ""].filter(Boolean).join("\n")],
     };
     return visibleMetrics.map((key) => values[key]).filter((metric) => metric[2] !== "—");
@@ -4735,7 +4735,7 @@ function routingPage(part) {
       if (g.key && visibleMetrics.includes("cache") && total.prompt) meta.push(metricElement(["cache-hit", "Avg. cache", hitPct(total.read / total.prompt),
         tipLines(hitTip(total.read, total.prompt), t("Total cache reads divided by total prompt tokens; larger prompts carry more weight"), coverage(total.cached))]));
       if (g.key && visibleMetrics.includes("speed") && total.decodeMs) meta.push(metricElement(["speed", "Avg. speed", t("{n} tok/s", { n: Math.round(total.decodeOut * 1000 / total.decodeMs) }),
-        tipLines(t("Total output tokens divided by the time from each reply's first token to its end; the wait for the first token, and replies without usable timing, are left out") + ". " + t("Reasoning and tool calls count too, from the first output; a reply that reasoned with no sign in its stream of when counts only its answer, from its first text"),
+        tipLines(t("Total output tokens divided by the time from each reply's first token to its end; the wait for the first token, and replies without usable timing, are left out") + ". " + t("Reasoning and tool calls count too, from the first output; a reply whose stream didn't show its reasoning being written is timed from when its request went out"),
           total.wholeMs ? t("Over each request's whole time, the wait for the first token and the reasoning counted: {n} tok/s", { n: Math.round(total.wholeOut * 1000 / total.wholeMs) }) : "", coverage(total.timed))]));
       const metaSig = JSON.stringify([bits, tokenHelp, meta.map((e) => [e.textContent, e.title])]);
       if (x.meta.dataset.sig !== metaSig) { x.meta.replaceChildren(...meta); x.meta.dataset.sig = metaSig; }
@@ -7226,10 +7226,16 @@ function routingPage(part) {
   }
   // groupQuota: a line a provider of the group's members, what is left of
   // the accounts the group can send it through, together (CryptoSarom on
-  // X): "WorkBuddy AI, 3 accounts: Credits 1,145 / 1,500 credits · 76%
-  // left". From the Usage page's readings (mergeQuotas), nothing read
-  // for it; a member that is a group, or whose provider is off, has none.
-  // Each account's own is on the Usage page.
+  // X), as one figure (chen2652 on Discord: a wall of every window's
+  // numbers, to add up by hand): the provider's name, a bar as long as
+  // what is left (empty when used up) and "1,145 / 1,500 credits left" or
+  // "7d 62% left", each part in a column of its own the same on every
+  // row, so the bars line up under each other whatever the names' widths
+  // (planFigure picks the window). Every window, and how many accounts, on
+  // hover. From the Usage page's readings (mergeQuotas over two or more
+  // accounts, one account's own), nothing read for it; a member that is a
+  // group, or whose provider is off, has none. Each account's own is on
+  // the Usage page.
   function groupQuota(g) {
     if (!Array.isArray(quotas)) return [];
     const shown = shownMembers(g), seen = new Set(), lines = [];
@@ -7238,19 +7244,79 @@ function routingPage(part) {
       seen.add(i.provider);
       const subs = quotas.filter((q) => !q.from && q.provider === i.provider && (q.error || q.windows?.length));
       if (!subs.length) continue;
-      // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
-      if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; }); return []; }
-      const all = mergeQuotas(subs);
-      const ws = (familyWindows(all.windows) || []).slice(0, 3);
+      const read = subs.filter((q) => !q.error && q.windows?.length);
+      let ws, unknown;
+      if (read.length === 1) [ws, unknown] = [read[0].windows, subs.length - 1];
+      else {
+        // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
+        if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; }); return []; }
+        const all = mergeQuotas(subs);
+        [ws, unknown] = [all.windows, all.unknown];
+      }
+      ws = familyWindows(ws) || [];
       if (!ws.length) continue;
-      const figs = ws.map((w) => t(w.name) + (w.plan ? " · " + planName(w.plan) : "") + " " + quotaText(w)).join(" · ");
-      const text = t("{name}, {n} accounts: {windows}", { name: i.name || i.provider, n: subs.length, windows: figs });
-      const line = el("div", "mem rt-gquota", all.unknown ? text + " · " + t("{n} couldn't be read", { n: all.unknown }) : text);
+      // a window a plugin sets aside (WorkBuddy's plan and extra credits,
+      // beside the Total credits that stops the account) is on hover only
+      const aside = new Set(subs.flatMap((q) => (q.windows || []).filter((w) => w.aside).map((w) => w.name)));
+      const fig = planFigure(ws.filter((w) => !aside.has(w.name)).length ? ws.filter((w) => !aside.has(w.name)) : ws);
+      if (!fig) continue;
+      const line = el("div", "mem rt-gquota rt-gplan");
+      const name = el("span", "pv");
+      name.append(el("span", "n", i.name || i.provider));
+      const bar = el("span", "rt-pbar" + (fig.fill == null ? " none" : "")), bi = el("i");
+      bi.style.width = (fig.fill || 0) + "%";
+      bar.append(bi);
+      const said = el("span", "fig");
+      said.append(el("span", "", fig.text));
+      if (unknown) said.append(el("span", "unk", " · " + t("{n} couldn't be read", { n: unknown })));
+      line.append(name, bar, said);
       line.dataset.provider = i.provider;
-      line.title = t("What is left of this provider's accounts the group can use, together: amounts of one unit added up, a share the mean of the accounts on one plan. Each account is on the Usage page.");
+      line.title = tipLines(i.name || i.provider, subs.length > 1 && t("{n} accounts", { n: subs.length }),
+        ...ws.map((w) => t(w.name) + (w.plan ? " · " + planName(w.plan) : "") + " " + quotaText(w)),
+        unknown && t("{n} couldn't be read", { n: unknown }),
+        t("What is left of this provider's accounts the group can use, together: amounts of one unit added up, a share the mean of the accounts on one plan. Each account is on the Usage page."));
       lines.push(line);
     }
     return lines;
+  }
+  // windowHours: how long a window runs, from its name ("5 hours", "7
+  // days · Opus", "Weekly", "Month"); Infinity when it doesn't say (a
+  // plan's credits)
+  function windowHours(w) {
+    const hours = { minute: 1 / 60, hour: 1, day: 24, week: 168, month: 720 };
+    const m = /^(\d+)\s*(minute|hour|day|week|month)s?\b/i.exec(w.name || "");
+    if (m) return m[1] * hours[m[2].toLowerCase()];
+    const k = /^(minute|hour|da(?=y|ily)|week|month)/i.exec(w.name || "")?.[1].toLowerCase();
+    return k ? hours[k === "da" ? "day" : k] : Infinity;
+  }
+  // planFigure: a provider's one figure on a group's row (groupQuota):
+  // the window with the least left, of those a day long or more (the week
+  // and the month, as chen2652 asked: a 5-hour window comes back within
+  // hours), unless a shorter one is used up, which is then all there is
+  // for now. Credits are said as what is left of the whole, a share as
+  // what is left of it, the bar that long either way; a wallet says its
+  // balance with no bar. Null with nothing to say.
+  function planFigure(ws) {
+    const has = ws.filter((w) => !w.text && !w.unlimited && (w.limit > 0 || w.used != null));
+    const left = (w) => (w.limit > 0 ? Math.max(0, w.limit - Math.max(0, w.amount || 0)) / w.limit : 1 - to100(w.used) / 100);
+    const long = has.filter((w) => windowHours(w) >= 24);
+    const out = has.filter((w) => windowHours(w) < 24 && left(w) <= 0);
+    const pool = out.length ? out : long.length ? long : has;
+    if (pool.length) {
+      const w = pool.reduce((a, b) => (left(b) < left(a) ? b : a));
+      const fill = Math.round(100 * left(w));
+      if (w.limit > 0) {
+        const n = countFormat.format(Math.max(0, w.limit - Math.max(0, w.amount || 0))) + " / " + countFormat.format(w.limit) + (w.unit ? " " + t(w.unit) : "");
+        return { w, fill, text: t("{n} left", { n }) };
+      }
+      const pct = 100 - to100(w.used);
+      const n = (Number.isInteger(pct) ? pct : pct.toFixed(1)) + "%";
+      return { w, fill, text: shortWindow(w.name) + " " + t("{n} left", { n }) };
+    }
+    const bal = ws.find((w) => w.balance != null);
+    if (bal) return { w: bal, fill: null, text: quotaText(bal) };
+    if (ws.some((w) => w.unlimited)) return { w: ws.find((w) => w.unlimited), fill: 100, text: t("Unlimited") };
+    return null;
   }
   // savingLine: what the group's calls of the last 7 days cost, and how
   // much less than the same calls on its priciest member alone
@@ -10332,11 +10398,16 @@ function routingPage(part) {
         : t("Agents are offered the levels every model has.");
     };
     for (const v of LEVELS) {
-      const c = el("button", "rt-cond" + (d.levels.includes(v) ? " on" : ""), v);
+      // a toggle each, said as one (aria-pressed), as the provider
+      // editor's model chips are (connor_yang: they read as a radio group)
+      const c = el("button", "rt-cond pick", v);
+      c.type = "button";
+      const show = () => { const on = d.levels.includes(v); c.classList.toggle("on", on); c.setAttribute("aria-pressed", on); };
       c.onclick = () => {
         d.levels = d.levels.includes(v) ? d.levels.filter((x) => x !== v) : LEVELS.filter((x) => x === v || d.levels.includes(x));
-        c.classList.toggle("on", d.levels.includes(v));
+        show();
       };
+      show();
       chips.append(c);
     }
     const lw = el("div");
@@ -10344,7 +10415,7 @@ function routingPage(part) {
       own = v === "own";
       if (own && !d.levels.length) {
         d.levels = LEVELS.filter((x) => (shared?.length ? shared : ["low", "medium", "high"]).includes(x));
-        for (const c of chips.children) c.classList.toggle("on", d.levels.includes(c.textContent));
+        for (const c of chips.children) { const on = d.levels.includes(c.textContent); c.classList.toggle("on", on); c.setAttribute("aria-pressed", on); }
       }
       drawLevels();
     }), chips, lHint);

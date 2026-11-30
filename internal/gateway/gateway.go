@@ -531,7 +531,7 @@ type Call struct {
 	// it was streamed (#196)
 	TTFT      int64 `json:"ttft,omitempty"`
 	FirstText int64 `json:"firstText,omitempty"`
-	// FirstReasoning: ms to the reply's first sign of reasoning, streamed or sealed (a reasoning delta, a reasoning item's or thinking block's start); 0 for none.
+	// FirstReasoning: ms to the reply's first sign of reasoning, streamed or sealed (a reasoning delta, a reasoning item's or thinking block's start), or to its request going out when the stream didn't show the reasoning being written (firstToken.reasonedFrom); 0 for none.
 	FirstReasoning  int64 `json:"firstReasoning,omitempty"`
 	ReasoningHidden bool  `json:"reasoningHidden,omitempty"`
 	// Flow: the ms its content took to come, from where its speed is
@@ -568,6 +568,9 @@ type Call struct {
 // Server is the gateway.
 type Server struct {
 	client *http.Client
+	// videoHolds are the videos whose vendor asked to wait before their
+	// status is asked again (video_busy.go)
+	videoHolds videoHolds
 	// ending closes once the gateway stops serving, for a stream with no
 	// end of its own (routeEvents) to end before Shutdown, which would
 	// wait its whole drain for it (streamsEnding)
@@ -1321,6 +1324,7 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc(VisionMCPPath, s.visionMCP)
 	mux.HandleFunc(MemoryMCPPath, s.memoryMCP)
 	mux.HandleFunc(SessionsMCPPath, s.sessionsMCP)
+	mux.HandleFunc(SettingsMCPPath, s.settingsMCP)
 	mux.HandleFunc(ArtifactsMCPPath, s.artifactsMCP)
 	// an artifact's page and files, in a sandbox of their own (artifacts_mcp.go)
 	mux.HandleFunc("GET "+ArtifactPagePath+"{ref}", s.artifactPage)
@@ -1383,7 +1387,7 @@ var catalogSize stamped[struct{}, int]
 
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"name": "magpie", "version": Version, "models": catalogSize.get(struct{}{}, func() int { return len(provider.Catalog()) }), "window": Window,
-		"apis": []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/systemone", "/v1beta/models/{model}:generateContent", "/v1/images/generations", "/v1/images/edits", "/v1/videos", NativePath + "{provider}/{path}", "/v1/embeddings", "/v1/rerank", "/v1/decisions", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech", "/v1/realtime", "/v1/magpie/quotas", "/v1/magpie/quotas/history", AccountsPath, "/v1/magpie/usage", "/v1/magpie/usage/requests", "/v1/magpie/route", StatuslinePath, "/v1/magpie/trace", OwnMCPPath, SearchMCPPath, VisionMCPPath, MemoryMCPPath, SessionsMCPPath, ArtifactsMCPPath, ImageMCPPath, BrowserMCPPath, ToolsMCPPath, HubMCPAll, HubMCPPath + "{agent}"}}
+		"apis": []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/systemone", "/v1beta/models/{model}:generateContent", "/v1/images/generations", "/v1/images/edits", "/v1/videos", NativePath + "{provider}/{path}", "/v1/embeddings", "/v1/rerank", "/v1/decisions", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech", "/v1/realtime", "/v1/magpie/quotas", "/v1/magpie/quotas/history", AccountsPath, "/v1/magpie/usage", "/v1/magpie/usage/requests", "/v1/magpie/route", StatuslinePath, "/v1/magpie/trace", OwnMCPPath, SearchMCPPath, VisionMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, ArtifactsMCPPath, ImageMCPPath, BrowserMCPPath, ToolsMCPPath, HubMCPAll, HubMCPPath + "{agent}"}}
 	// whether this is the magpie that asked (selfproof.go): told to anyone,
 	// as it proves nothing to one without the secret
 	if n := r.URL.Query().Get(SelfParam); n != "" && len(n) <= 128 {
@@ -3818,6 +3822,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		inOrder = routingOf(g.Routing) == provider.Ordered
 	}
 	cands, pl, aff, stuck := affine(scope, mode, rotate, spread, inOrder, hit != nil && hit.Ended > 0, r.Header, from, body, plain, cands, pl)
+	if from == provider.Responses {
+		// what this request carries sealed that wasn't known came in
+		// the reply of the conversation's last answerer (sealedWho)
+		attributeSeals(stuck, beforeAff, body)
+	}
 	// a strict conversation left with its own account of several: its
 	// failure rests the account as it would with the others still there,
 	// for new conversations to go elsewhere meanwhile (#1797)
@@ -4043,7 +4052,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	where := ""      // the last try's provider.Where, for the usage
 	again := 0       // times the last one left has been tried again
 	planAgain := 0   // times a group's member was asked again in place for the Qwen Token Plan's concurrency 429 (qwenPlanBusy)
-	resealed := 0    // what of the conversation another account sealed was taken out: its reasoning, then its compaction
+	resealed := 0    // what of the conversation another account sealed was taken out: what it sealed (1), then all reasoning (2), then its compaction (3)
 	repicked := 0    // times Copilot's Auto was asked again for a model the account is served
 	floored := false // the reply's length raised to what the provider takes
 	plainFor := ""   // the account and model asked again without effort updates (#617)
@@ -5132,7 +5141,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		try.Entry, try.EntryWhy = entryOf()
 		try.Swapped, try.Routed = swapped(asName, call.Usage.Served) && !usage.ListedAs(c.p.ID, c.model, call.Usage.Served), usage.GroupRouted(asName, call.Usage.Served)
 		try.TTFT, try.FirstText = hw.first.ms()
-		try.FirstReasoning = hw.first.reasoningMs()
+		// the reply's first reasoning, or, when its stream didn't show the
+		// reasoning being written, the time it went to the vendor
+		// (reasonedFrom, Anotiaww on X)
+		sentAt := nt.sentAt(began)
+		try.FirstReasoning = hw.first.reasonedFrom(began, sentAt, call.Usage.billed().Reasoning)
 		try.ReasoningHidden = hw.first.hidesReasoning(call.To, call.Usage.billed().Reasoning)
 		call.ReasoningHidden = try.ReasoningHidden
 		try.Flow = hw.first.flowFor(call.Usage.Reasoning)
@@ -5140,10 +5153,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// the request's, from when it came as its ms are: the time before
 		// this try, the ones that failed first, is in it
 		call.TTFT, call.FirstText = sinceStart(began.Sub(start), hw.first.first), sinceStart(began.Sub(start), hw.first.text)
-		call.FirstReasoning = 0
-		if try.FirstReasoning > 0 {
-			call.FirstReasoning = sinceStart(began.Sub(start), hw.first.think)
-		}
+		call.FirstReasoning = hw.first.reasonedFrom(start, sentAt, call.Usage.billed().Reasoning)
 		// A try that fails from here and hands the request on, to another
 		// account or member or the same one again, is in the ledger with
 		// what its vendor billed for it, as a refusal's is: a Claude
@@ -5307,22 +5317,50 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			i--
 			continue
 		}
-		if resealed == 0 && from != provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if resealed < 3 && from != provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
 			// the same refusal of a client of another API: the sealed
 			// reasoning its calls' ids carry (reasoning_carry.go), which
 			// a Responses upstream other than the one that sealed it
 			// can't read, and which every later turn of the client's
 			// history carries again. Asked again without it, and never
-			// sent here again in the conversation (#4798)
-			resealed = 2
-			if refuseCarried(stuck, c.vendor(), from, attemptBody) {
+			// sent here again in the conversation (#4798): first what
+			// another sealed, its own kept (sealedWho); refused still, all
+			// of it
+			others := resealed == 0
+			resealed = 3
+			if others && refuseCarried(stuck, c.vendor(), from, attemptBody, true) {
+				resealed = 1
+			}
+			if resealed == 1 || refuseCarried(stuck, c.vendor(), from, attemptBody, false) {
 				try.Fail = failForeign
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 				i--
 				continue
 			}
 		}
-		if resealed < 2 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if resealed == 0 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+			// a conversation back on an account it was on before carries
+			// what that one sealed itself beside another's: asked again
+			// first with only the other's left out (sealedWho), for its
+			// cache to read on past them
+			resealed = 1
+			if others, all := refuseOthers(stuck, c.vendor(), attemptBody); others {
+				if all {
+					// nothing of its own kept: asked as without every seal,
+					// whoever is asked next, and only the compaction is
+					// left to take out
+					resealed = 2
+					if b, ok := withoutSeals(body); ok {
+						body = b
+					}
+				}
+				try.Fail = failForeign
+				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				i--
+				continue
+			}
+		}
+		if resealed < 3 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
 			// the conversation moved here from another account or vendor,
 			// whose seals this one can't read: asked again without them
 			// (its reasoning, and each message's, call's and web search's
@@ -5333,8 +5371,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// sealed that goes (waroy: Codex compacted on GPT, then
 			// switched to Grok)
 			b, ok := []byte(nil), false
-			if resealed == 0 {
-				resealed = 1
+			if resealed == 1 {
+				resealed = 2
 				if b, ok = withoutSeals(body); ok {
 					refused(stuck, c.vendor(), attemptBody, b)
 				}
@@ -5342,7 +5380,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// a compaction sealed where native compaction is on is never
 			// left out: its writer's refusal goes back as it came (#1099)
 			if !ok && checkpoint == nil && !s.compactsNatively(c.p, c.model) {
-				resealed = 2
+				resealed = 3
 				if b, ok = withoutCompaction(body); ok {
 					refused(stuck, c.vendor(), attemptBody, b)
 				}
@@ -7555,6 +7593,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// (effort_variants.go); any other model as magpie knows it
 	upstream := provider.UpstreamNameAsIn(wiresOf(r.Context()), p.ID, model, p.SentIDAt(model, sentEffortIf(p, model, proto, body)))
 	body = rewriteModel(body, upstream)
+	// the name it goes out as, for ${modelProvider} and ${modelName} in
+	// the user's headers (modelparts.go)
+	r = r.WithContext(provider.WithSentName(r.Context(), p.ID, upstream))
 	if proto == provider.Chat {
 		body = withMistralCacheKey(p, r.Header, body)
 	}
@@ -7715,10 +7756,11 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// there, as the Ollama route's own body builder judges
 		// (ollamaChatBody), so no upstream is sent them
 		body = withoutOllamaOptions(body)
-		compat := geminiCompat(p.VendorHost(), model)
+		compat := geminiCompat(p.VendorHost(), model) && s.fits(p.ID, googleFieldsRefused(model), proto)
 		// Gemini's thought signatures, which came to the client in its
 		// calls' ids, go back where Gemini wants them; another upstream
-		// gets the calls' own ids (#687)
+		// gets the calls' own ids (#687), and so does a Gemini-looking
+		// route whose backend said it takes no google field (#7935)
 		body = chatCallSignatures(body, compat, p.ID, true)
 		if p.VendorPreset() == "mistral" || p.VendorHost() == "api.mistral.ai" {
 			// an earlier turn's reasoning_content, which Mistral turns
@@ -7831,7 +7873,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			at.effort, at.set = effort, true
 		}
 	}
-	path := upstreamPath(p, proto, upstream)
+	path := upstreamPath(p, proto, model, upstream)
 	if proto == provider.Responses && unaryCompact(r) && !byTrigger {
 		path += "/compact" // responses_compact.go
 	}
@@ -7937,9 +7979,18 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		res.Body.Close()
 		res.Body = io.NopCloser(bytes.NewReader(b))
-		if signatureRefused.Match(b) {
+		google := proto == provider.Chat && geminiCompat(p.VendorHost(), model) && refusesGoogleFields(res.StatusCode, b)
+		if google {
+			// the calls' extra_content.google, which magpie put there,
+			// turned away by a backend that takes no google field
+			// (#7935): asked again without, and so from then on
+			s.markUnfit(p.ID, googleFieldsRefused(model), proto)
+		}
+		if signatureRefused.Match(b) || google {
 			bare := geminiBodySignatures(body, p.ID, false)
-			if proto == provider.Chat {
+			if google {
+				bare = withoutGoogleExtra(body)
+			} else if proto == provider.Chat {
 				bare = chatCallSignatures(body, geminiCompat(p.VendorHost(), upstream), p.ID, false)
 			}
 			if !bytes.Equal(bare, body) {
@@ -9382,6 +9433,12 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			r := *req
 			r.GeminiCompat, req = want, &r
 		}
+		if refused := to == provider.Chat && geminiCompat(p.VendorHost(), model) && !s.fits(p.ID, googleFieldsRefused(model), to); refused != req.googleRefused {
+			// a backend that said it takes no google field: its tool
+			// calls go without Gemini's signatures (#7935)
+			r := *req
+			r.googleRefused, req = refused, &r
+		}
 		if req.GeminiCompat {
 			// Gemini 3 turns away a thinking level the model hasn't
 			// (gemini-3.8-flash has no minimal): reasoning off goes at the
@@ -9588,7 +9645,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			// about
 			body = rewriteModel(body, wire)
 		}
-		path := upstreamPath(p, to, wire)
+		path := upstreamPath(p, to, model, wire)
 		if req.Resume && to == provider.Chat && chatPrefill(p.VendorHost(), model) == "prefix" {
 			// DeepSeek serves its prefix mode under /beta, beside the /v1
 			// the base carries
@@ -9602,6 +9659,9 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			// thinkingConfig can, and loses minimal and xhigh
 			fctx = provider.WithEffort(ctx, req.Effort)
 		}
+		// the name it goes out as, for ${modelProvider} and ${modelName}
+		// in the user's headers (modelparts.go)
+		fctx = provider.WithSentName(fctx, p.ID, wire)
 		res, err := s.forward(fctx, p, to, path, p.Prepare(body), in)
 		if err != nil || res.StatusCode < 400 {
 			if dropped && err == nil {
@@ -9722,6 +9782,18 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			// before, with reasoning_effort, and not sent them again for
 			// this model
 			s.markUnfit(p.ID, thinkingConfigRefused(model), to)
+			if refusesGoogleFields(res.StatusCode, b) {
+				// no google field at all, the signatures in tool calls
+				// neither (#7935): asked again without them too
+				s.markUnfit(p.ID, googleFieldsRefused(model), to)
+			}
+			continue
+		}
+		if to == provider.Chat && !req.googleRefused && geminiCompat(p.VendorHost(), model) && bodyHas(body, `"extra_content"`) && refusesGoogleFields(res.StatusCode, b) {
+			// the tool calls' extra_content.google turned away on a turn
+			// that sent no thinking_config to learn it from (#7935):
+			// asked again without, and not sent it again for this model
+			s.markUnfit(p.ID, googleFieldsRefused(model), to)
 			continue
 		}
 		if badRequest(res.StatusCode) && s.fits(p.ID, historyToolsRefused, to) {
@@ -10657,7 +10729,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		}
 		return writeVendorErrorFrom(w, from, actual, p, res, msg, b), msg
 	}
-	dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual)
+	dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
 	rd, sse := eventStream(res)
 	if !sse {
 		// the provider ignored stream:true; read the whole reply as one
@@ -10930,16 +11002,18 @@ func pathOf(proto provider.Protocol) string {
 }
 
 // upstreamPath is the path under p's base for proto a request for model
-// (the vendor's name for it) goes to: a Gemini API's names the model, and
-// is always the stream, as Factory's generate route always answers one;
-// any other API's is pathOf's. Vertex AI's names its publisher too
-// (provider.VertexPath).
-func upstreamPath(p provider.Provider, proto provider.Protocol, model string) string {
+// goes to, sent as sent (the vendor's name for it): a Gemini API's names
+// the model, and is always the stream, as Factory's generate route always
+// answers one; any other API's is pathOf's. Vertex AI's names its
+// publisher too (provider.VertexPath). A Gemini API whose headers carry
+// the provider part of the name is asked for the rest of it
+// (provider.GeminiURLModel).
+func upstreamPath(p provider.Provider, proto provider.Protocol, model, sent string) string {
 	if proto == provider.Gemini && p.IsVertex() {
-		return provider.VertexPath(model)
+		return provider.VertexPath(sent)
 	}
 	if proto == provider.Gemini && !p.FactoryGemini() {
-		return provider.GeminiPath(model, true)
+		return provider.GeminiPath(p.GeminiURLModel(model, sent), true)
 	}
 	return pathOf(proto)
 }
