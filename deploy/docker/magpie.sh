@@ -316,9 +316,10 @@ EOF
 
 # The gateway's client routes, which magpie's web port hands to the gateway
 # (clientPrefixes in internal/gateway/oneport.go; TestForkCaddyClientPaths in
-# internal/gateway holds the two together). Each brings a gateway key, so Caddy passes
-# them on without the password, as magpie's own port would answer them.
-CLIENT_PATHS="/v1 /v1beta /models /chat/completions /responses /messages /images /embeddings /rerank /decisions /audio /videos /realtime /muse-code/models /backend-api/codex /alpha/search /mcp /me /deepseek-chat /join /magpie-ca.crt"
+# internal/gateway holds the two together). Each brings a gateway key (an
+# artifact's page under /a is the gateway's own, opened with its token), so Caddy
+# passes them on without the password, as magpie's own port would answer them.
+CLIENT_PATHS="/v1 /v1beta /models /chat/completions /responses /messages /images /embeddings /rerank /decisions /audio /videos /realtime /muse-code/models /backend-api/codex /alpha/search /mcp /v0/management /me /deepseek-chat /join /magpie-ca.crt /a"
 
 # caddy_hash prints the bcrypt hash of the password on stdin, made by Caddy itself
 caddy_hash() {
