@@ -126,7 +126,9 @@ func plainForbidden(c candidate, status int, body []byte) bool {
 // provider's 128 503s, "AIError AI服务异常" word for word, were one
 // agent's request with an empty tool schema, and each walked every
 // account into backoff). forbiddenAlike tells them apart: the same words
-// from two accounts, while the provider answers other requests.
+// from two accounts, while the provider answers other requests. A request
+// that got no reply at all (unansweredWords) isn't one: its words are Go's
+// about the connection, the same from every account whatever went wrong.
 func plainUnavailable(c candidate, status int, body []byte) bool {
 	switch carriedStatus(status, body) {
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable:
@@ -135,8 +137,20 @@ func plainUnavailable(c candidate, status int, body []byte) bool {
 	}
 	return failureOf(c, status, body) == failOther && !vendorOverloaded(status, body) &&
 		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) &&
-		!bodyHas(body, didNotStream) && refusalWords(status, body) != ""
+		!bodyHas(body, didNotStream) && !unansweredWords.Match(body) && refusalWords(status, body) != ""
 }
+
+// unansweredWords are the error Go's client gives a request that had no reply
+// at all, as magpie writes it in a 502 (`<provider>: Post "<url>": EOF`):
+// the connection closed or reset before a byte of a reply, or wasn't
+// made. Two accounts' read word for word alike, the URL being the
+// provider's, but say nothing of the request: two ChatGPT accounts'
+// "Codex: Post …/backend-api/codex/responses: EOF" were taken for a 5xx
+// the request gets (sameRefusal), and a Cindy subagent's turn was told
+// the 502 after 1.7s, its last account not asked again after a moment
+// as for any other 502 that passes (Zanghaihuase6m on X). The quote may
+// come escaped, in the JSON of the error.
+var unansweredWords = lazyre.New(`\b(?:Post|Get|Put|Patch|Delete|Head) \\?"[a-z][a-z0-9+.-]*://[^"\s]*\\?": `)
 
 // idRun is a run in an error's words that differs from one try to the
 // next: a request or trace id, a timestamp.
@@ -599,6 +613,12 @@ func failure(status int, body []byte) string {
 	// the words are matched decoded, too
 	body = wordsOf(body)
 	switch {
+	case bodyHas(body, claudeTUIErrLead):
+		// magpie's own error for Claude Code's interactive mode refusing
+		// or failing to start: its quoted TUI screen can mention a usage
+		// limit (such as the cold-resume dialog's "5-hour usage limit"),
+		// which is not an account out of quota, credit, or rate-limited
+		return failOther
 	case cutWords.Match(body):
 		// a plugin ended the turn on purpose: its upstream's stream died
 		// mid-call, and the call it was reading isn't the answer
@@ -745,11 +765,13 @@ func grokBalanceOut(p provider.Provider, status int, body []byte) bool {
 // restrictedSaid says an error is one magpie already put in words as an
 // account its vendor restricted: WorkBuddy's 11140 as the built-in
 // translates it, or as the plugin does, both ending in
-// provider.WBRestrictedHint, and ZCode's Start Plan 3012 as the ZCode
-// plugin puts it (provider.ZCodeRestrictedHint, plugins#348). magpie's own
-// words, which no vendor says, so they are read whoever answered.
+// provider.WBRestrictedHint, ZCode's Start Plan 3012 as the ZCode
+// plugin puts it (provider.ZCodeRestrictedHint, plugins#348), and GitHub
+// turning a Copilot account away under its terms (provider.CopilotToSHint,
+// yidasanqian on X). magpie's own words, which no vendor says, so they
+// are read whoever answered.
 func restrictedSaid(status int, body []byte) bool {
-	return status >= 400 && (bodyHas(body, provider.WBRestrictedHint) || bodyHas(body, provider.ZCodeRestrictedHint))
+	return status >= 400 && (bodyHas(body, provider.WBRestrictedHint) || bodyHas(body, provider.ZCodeRestrictedHint) || bodyHas(body, provider.CopilotToSHint))
 }
 
 // restrictedRefused says p's vendor restricted the account: magpie's words
@@ -853,6 +875,58 @@ func isWorkBuddy(p provider.Provider) bool {
 		id = p.Account.Agent
 	}
 	return id == "workbuddy" || id == provider.WorkBuddyAIID
+}
+
+// wbModelStateCode is WorkBuddy's 400 "Invalid request parameters".
+// WorkBuddy's own error-code list puts it with 14003 and 1001 as "多与模型
+// 侧状态有关" (mostly about the model's state) and says to switch models
+// first ("优先切换模型重试", workbuddy.ai/docs/zh/workbuddy/
+// From-Beginner-to-Expert-Guide/FAQ, 常见错误码说明).
+const wbModelStateCode = 11133
+
+// wbModelState says p, a WorkBuddy account (isWorkBuddy), answered 400 with
+// code 11133 (wbModelStateCode), in any envelope WorkBuddy or its plugin
+// sends it: the top-level code, data's, error's, or error's internal_code.
+// It ended a group at that member with four left, while the same model had
+// answered the same session five minutes before (#8096, aEgoist). The
+// group's next member is asked, as after any failure another member may
+// answer (holdWriter.failed), and nobody rests (restAfterMarked): it is the
+// model's moment, not the account's. Another vendor's 400 with the same
+// code or words is its own, and still ends the route.
+func wbModelState(p provider.Provider, status int, body []byte) bool {
+	if status != http.StatusBadRequest || !isWorkBuddy(p) {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal(body, &v) != nil {
+		return false
+	}
+	codes := []any{v["code"]}
+	for _, k := range []string{"data", "error"} {
+		if in, ok := v[k].(map[string]any); ok {
+			codes = append(codes, in["code"], in["internal_code"])
+		}
+	}
+	for _, c := range codes {
+		switch c := c.(type) {
+		case float64:
+			if c == wbModelStateCode {
+				return true
+			}
+		case string:
+			if strings.TrimSpace(c) == strconv.Itoa(wbModelStateCode) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// modelMoment is the rest of a failure that is the model's moment, not the
+// account's (WorkBuddy's 400 11133, wbModelState, #8096): the account is
+// as good as it was, so none is set aside and the failure counts nowhere.
+func modelMoment(why string, status int, now time.Time) Rest {
+	return Rest{Why: why, Status: status, By: "off", Until: now}
 }
 
 // openRouterSharedPool says an OpenRouter free model was refused by the
@@ -1581,6 +1655,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	now := time.Now()
 	d := fallbackCooldown
 	why := failureOf(c, status, body)
+	if imageSizeLimitRefused(status, body) {
+		// The provider is fine for smaller images; only this request's image
+		// exceeds its limit, so a group may try a sibling without cooling it.
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if why == failOther && azureSuspended(c, status) {
 		// an Azure key that answered before, refused 401: its
 		// subscription disabled for its credit spent, back when Azure
@@ -1654,6 +1733,9 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// group that moved from Vertex AI to AI Studio was refused on every
 		// account alike (mimi001234); none is set aside
 		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
+	if wbModelState(c.p, status, body) {
+		return modelMoment(why, status, now)
 	}
 	if status == http.StatusBadGateway && bodyHas(body, openCodeBare) {
 		// OpenCode's bare 400 (openCodeBareRefusal, #3740) is about the
@@ -2721,7 +2803,8 @@ type weighing struct {
 
 	// expires is when each free seat's quota is first lost (routes.Expires),
 	// by rest key: filled only when the routing weighs by plan
-	// (routes.Strategy.ByPlan, Free quota by expiry)
+	// (routes.Strategy.ByPlan, Free quota by expiry), a paid seat's too
+	// when it weighs by price as well (Free, then cheapest)
 	expires map[string]time.Time
 
 	// speed is each seat's speed lately, by restID (a group's heads can
@@ -2979,7 +3062,9 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			if seats[i].FreePlan {
 				wg.free[c.rest] = true
 			}
-			if wg.free[c.rest] {
+			// and a paid one's too where its price is weighed with it
+			// (Free, then cheapest: of two alike, the soonest lost first)
+			if wg.free[c.rest] || st.ByPrice {
 				if t := routes.Expires(seats[i]); !t.IsZero() {
 					wg.expires[c.rest] = t
 				}

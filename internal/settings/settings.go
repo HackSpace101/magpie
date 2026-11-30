@@ -151,6 +151,15 @@ type Settings struct {
 	// server and one on the desk, read on one scale). Empty follows the
 	// system. See Location.
 	TimeZone string `json:"timeZone,omitempty"`
+	// ClockZones are the IANA zones the times of day were typed in, by
+	// the setting they are kept for (ClockCheckin, ClockBarkDaily,
+	// ClockCodexWarm, ClockClaudeWarm, ClockCodexWarmOf): the browser's,
+	// sent with the Settings page's save. magpie in a UTC container keeps
+	// a check-in its user set to 09:00 in UTC+8 at 09:00 there
+	// (plugins#1346). One with none, every one set before zones were
+	// kept, set from the CLI, or set where the browser's clock is this
+	// computer's, is on this computer's clock (ClockIn).
+	ClockZones map[string]string `json:"clockZones,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -207,9 +216,10 @@ type Settings struct {
 	// (RootSir and Sakugar_ on X: usemagpie.ai's download is slow, or
 	// github.com is the one that works). "" is automatic: usemagpie.ai,
 	// then GitHub when it can't be reached; UpdateSourceSite never goes to
-	// GitHub; UpdateSourceGitHub never to usemagpie.ai (Stable's release
-	// list excepted, which only the site has). The release is held to its
-	// signature whichever source gave it. This computer's own (KeepOwn).
+	// GitHub; UpdateSourceGitHub never to usemagpie.ai, on every channel
+	// (Stable's and Daily's pick read from the copy GitHub keeps, coldin04
+	// on X). The release is held to its signature whichever source gave
+	// it. This computer's own (KeepOwn).
 	UpdateSource string `json:"updateSource,omitempty"`
 	// Proxies are the proxies kept by name (NamedProxy); a proxy choice
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
@@ -409,12 +419,13 @@ type Settings struct {
 	// ClaudeWarmup is CodexWarmup for the Claude accounts, the request
 	// sent through Claude Code.
 	ClaudeWarmup string `json:"claudeWarmup,omitempty"`
-	// AgyWarmup is CodexWarmup for the agy CLI's (Antigravity's) accounts,
-	// each pool of models (Gemini, Claude & GPT) started on its own: a
-	// pool's window starts at the first request to one of its models.
-	AgyWarmup string `json:"agyWarmup,omitempty"`
+	// There is no AgyWarmup: magpie sends the agy CLI (Antigravity) no
+	// request only to start a window (xuanwo on X), and a saved
+	// "agyWarmup" is left unread and dropped at the next save.
+
 	// CodexWarmAt starts each ChatGPT account's 5-hour window at a time of
-	// day of the user's choosing, local "15:04", with the same tiny
+	// day of the user's choosing, "15:04" in the zone it was set in
+	// (ClockIn of ClockCodexWarm), with the same tiny
 	// request: an account whose 5-hour window isn't running then gets one,
 	// so the windows line up with the day (06:00 gives three by 21:00, where
 	// the first use at 9 gives two by the end of it); "" off. It works
@@ -469,6 +480,17 @@ type Settings struct {
 	// through ResetDays.
 	CodexResetDaysLeast int `json:"codexResetDaysLeast,omitempty"`
 	CodexResetDaysMost  int `json:"codexResetDaysMost,omitempty"`
+	// CodexResetWait is how many hours before a used-up week renews by
+	// itself no reset is spent for it (Steve055s on X: 重置前24h阻止自动使用
+	// 重置卡): the week comes back soon anyway, and a reset spent then is
+	// mostly wasted. Unless the reset that would be spent runs out by the
+	// renewal too, which costs nothing to spend now. It holds every route
+	// of the week's case (AutoUseCodexReset), never the one about to run
+	// out, nor one used by hand. 0, the default, is never: holding one
+	// back leaves the requests refused, or on the account's credits, until
+	// the week renews, which nobody who turned the week's case on asked
+	// for. From 1 to CodexResetWaitMost; read through ResetWait.
+	CodexResetWait int `json:"codexResetWait,omitempty"`
 	// CodexNoCredits are the ChatGPT accounts (lower-case) that don't
 	// spend their credits: once a usage window is used up, routing holds
 	// the account as used up and goes on to the user's other accounts,
@@ -519,7 +541,8 @@ type Settings struct {
 	// "<provider>|<display name>", which provider.adoptLegacyPluginCheckins
 	// carries over).
 	CheckinOff []string `json:"checkinOff,omitempty"`
-	// CheckinAt is the local time of day ("15:04") every daily check-in,
+	// CheckinAt is the time of day ("15:04"), in the zone it was set in
+	// (ClockIn of ClockCheckin), every daily check-in,
 	// built-in and plugin, waits for before it asks for the vendor's day
 	// (times_ang on X: 可以调整自动签到的时间吗); "" asks as the day turns,
 	// as before. It holds the day's first ask only: the vendor's own turn
@@ -893,12 +916,23 @@ type Settings struct {
 	// https://api.day.app, or a self-hosted Bark server's address) and the
 	// device key the app shows. The key is a secret: the Settings page is
 	// told only that one is set, and a backup or sync without keys leaves
-	// it out, as it does GitHubToken. BarkDaily is the time of day, "HH:MM",
-	// a summary is pushed once a day: what today cost and the allowances
+	// it out, as it does GitHubToken. BarkDaily is the time of day, "HH:MM"
+	// in the zone it was set in (ClockIn of ClockBarkDaily), a summary is
+	// pushed once a day: what today cost and the allowances
 	// near their end; "" is off.
 	BarkServer string `json:"barkServer,omitempty"`
 	BarkKey    string `json:"barkKey,omitempty"`
 	BarkDaily  string `json:"barkDaily,omitempty"`
+	// TelegramToken and TelegramChat are a Telegram bot's token and the
+	// chat it writes to (a numeric id or a public @name), and
+	// DiscordWebhook a Discord channel's webhook address: where every
+	// alert and the daily summary also go, as Bark's do (gandli on X). The
+	// token and the webhook are secrets, kept as BarkKey is: the Settings
+	// page is told only that one is set, and a backup or sync without keys
+	// leaves them out, the chat with its token.
+	TelegramToken  string `json:"telegramToken,omitempty"`
+	TelegramChat   string `json:"telegramChat,omitempty"`
+	DiscordWebhook string `json:"discordWebhook,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -998,6 +1032,11 @@ type Settings struct {
 	// subagent tool turns on. "" leaves them on the model their lead asks
 	// for; tool-less helpers and the lead's own turns are never moved.
 	DesktopSubagentModel string `json:"desktopSubagentModel,omitempty"`
+	// AgySubagentModel is the model the gateway puts Antigravity CLI's
+	// requests for its own Gemini models on: its subagents' tiers (flash,
+	// pro, flash_lite), workflow agents and swarm workers, which name only
+	// agy's built-in models. "" leaves them on the model they ask for.
+	AgySubagentModel string `json:"agySubagentModel,omitempty"`
 	// DesktopGateway is the https:// address of this computer that Claude
 	// Desktop's profile is pointed at instead of loopback, so its built-in
 	// SSH remote sessions can reach the gateway ("" for this computer's
@@ -1270,6 +1309,13 @@ type Settings struct {
 	// gateway fits a request to them (see provider.SetModelEfforts,
 	// magpie model spec).
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	// ModelEffortOverrides are the reasoning levels the user said a model
+	// takes, by "<provider id>/<model id>", in place of the ones its
+	// vendor's list gives (#6845, #8107: a relay listing gpt-6.2-astra with
+	// none alone): the gateway fits a request to them and agents are
+	// offered them, ModelEfforts still narrowing those (see
+	// provider.SetModelSpec's ReasoningOverride).
+	ModelEffortOverrides map[string][]string `json:"modelEffortOverrides,omitempty"`
 	// ModelReasonless are the models the user said take no reasoning ask,
 	// by "<provider id>/<model id>": magpie offers them no levels and
 	// sends them no reasoning field, on any API, though their list says
@@ -1363,6 +1409,12 @@ type Settings struct {
 	// for it (kdajenks on X). Absent is the usual speed
 	// (provider.ModelTier).
 	ModelTiers map[string]string `json:"modelTiers,omitempty"`
+	// ModelFastOffered are the models the user said serve Fast (service
+	// tier "priority"), by "<provider id>/<model id>", though their
+	// vendor's list offers no tier (#8107): Codex is offered Fast on them
+	// and the tier an agent asks for is sent. It is no speed of the
+	// model's own: that is ModelTiers (provider.FastOffered).
+	ModelFastOffered map[string]bool `json:"modelFastOffered,omitempty"`
 	// ModelKinds is what the user said a model makes, by "<provider
 	// id>/<model id>": "image" or "video", for a provider set up with a
 	// base URL whose own model list doesn't say so (shen-joe, #1399).
@@ -1617,6 +1669,17 @@ func (s Settings) ResetDays() (least, most time.Duration) {
 	return day(s.CodexResetDaysLeast), day(s.CodexResetDaysMost)
 }
 
+// CodexResetWaitMost is the most hours CodexResetWait can be set to: a
+// week, the longest a used-up week can still have to run.
+const CodexResetWaitMost = 7 * 24
+
+// ResetWait is how long before a used-up week renews no Codex reset is
+// spent by itself for it (CodexResetWait): 0, none, when it is unset; one
+// written by hand below 0 counts as 0, and past CodexResetWaitMost as it.
+func (s Settings) ResetWait() time.Duration {
+	return time.Duration(min(max(s.CodexResetWait, 0), CodexResetWaitMost)) * time.Hour
+}
+
 // ResetInDays says whether a Codex reset that runs out at until (nil:
 // never) is in ResetDays' range at now, by the wall clock.
 func (s Settings) ResetInDays(until *time.Time, now time.Time) bool {
@@ -1722,7 +1785,7 @@ var (
 	Currencies = []string{"usd", "cny", CurrencyByProvider}
 	// TotalCurrencies are TotalCurrency's values, "" being usd.
 	TotalCurrencies = []string{"usd", "cny"}
-	// Warmups are CodexWarmup's, ClaudeWarmup's and AgyWarmup's values,
+	// Warmups are CodexWarmup's and ClaudeWarmup's values,
 	// off as "".
 	Warmups = []string{"", "week", "all"}
 	// TrayEvery are TrayUsageEvery's values, in minutes.
@@ -2788,6 +2851,21 @@ func UseRedactModel(name string) error {
 	return save(s, false)
 }
 
+// Edit saves the settings as edit leaves them, read and written under one
+// lock, so a save between the two isn't lost. A file that can't be read
+// is unknown, never empty: Edit then writes nothing, nor when edit fails.
+func Edit(edit func(*Settings) error) error {
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	if err := edit(&s); err != nil {
+		return err
+	}
+	return save(s, false)
+}
+
 // save is called under fileMu. Only the consent setter may replace recording.
 func save(s Settings, recording bool) error { return saveOwn(s, recording, false) }
 
@@ -2838,9 +2916,6 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if !slices.Contains(Warmups, s.ClaudeWarmup) {
 		return fmt.Errorf("claude warm-up must be off, week or all, not %q", s.ClaudeWarmup)
-	}
-	if !slices.Contains(Warmups, s.AgyWarmup) {
-		return fmt.Errorf("agy warm-up must be off, week or all, not %q", s.AgyWarmup)
 	}
 	for _, at := range slices.Concat(s.CodexWarmAts, s.ClaudeWarmAts) {
 		if _, _, ok := Clock(at); !ok {
@@ -2908,6 +2983,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return fmt.Errorf("a turn is said done after 1 to 86400 seconds, or 0 for off, not %d", s.TurnDoneAlert)
 	}
 	if err := CheckBark(s.BarkServer, s.BarkKey, s.BarkDaily); err != nil {
+		return err
+	}
+	if err := CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
+		return err
+	}
+	if err := CheckDiscord(s.DiscordWebhook); err != nil {
 		return err
 	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
@@ -3002,6 +3083,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.DesktopSubagentModel = strings.TrimSpace(s.DesktopSubagentModel)
 	if s.DesktopSubagentModel != "" && !strings.Contains(s.DesktopSubagentModel, "/") {
 		return fmt.Errorf("the model for Claude Desktop's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.DesktopSubagentModel)
+	}
+	s.AgySubagentModel = strings.TrimSpace(s.AgySubagentModel)
+	if s.AgySubagentModel != "" && !strings.Contains(s.AgySubagentModel, "/") {
+		return fmt.Errorf("the model for Antigravity CLI's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.AgySubagentModel)
 	}
 	s.DshCompactModel = strings.TrimSpace(s.DshCompactModel)
 	if s.DshCompactModel != "" && !strings.Contains(s.DshCompactModel, "/") {
@@ -3193,9 +3278,6 @@ func (s Settings) normal() Settings {
 	if s.ClaudeWarmup == "off" {
 		s.ClaudeWarmup = ""
 	}
-	if s.AgyWarmup == "off" {
-		s.AgyWarmup = ""
-	}
 	if s.TrayUsageEvery == 0 {
 		s.TrayUsageEvery = 3
 	}
@@ -3233,6 +3315,8 @@ func (s Settings) normal() Settings {
 		s.CheckinAt = fmt.Sprintf("%02d:%02d", h, m)
 	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
+	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
+	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie
@@ -3263,6 +3347,8 @@ func (s Settings) normal() Settings {
 			s.CodexWarmAtOf = nil
 		}
 	}
+	// the zones the times were typed in, of the times still set
+	s.ClockZones = normalClockZones(s)
 	return s
 }
 

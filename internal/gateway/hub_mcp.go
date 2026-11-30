@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -61,6 +62,9 @@ type HubTool struct {
 	// Roots: the server writes into the agent's project (magpie-image),
 	// so a call is made with the agent's folders (HubCaller)
 	Roots bool
+	// Wait is how long a call of it waits for the server: the call
+	// timeout the server has in the Library, 0 for hubCallWait
+	Wait time.Duration
 }
 
 // HubCaller is who a call of a Roots tool is for: the folders the agent
@@ -193,6 +197,8 @@ type HubServer struct {
 	// another computer's caller by a key the user let use it
 	// (access.Key.Memory), as memoryReaches holds its own route.
 	Memory bool
+	// Wait is how long a call of its tools waits for it, as HubTool's
+	Wait time.Duration
 }
 
 // HubVisitor is who a hub request is from, for what it is given of the
@@ -268,22 +274,84 @@ func hubFromPage(r *http.Request) bool {
 }
 
 // RouterHeader marks a request of magpie's own router to another magpie's
-// (FromRouter).
+// (FromRouter). Its value is the routers the request has come through,
+// each one's catalog.Self(), comma-separated (RouterVia); an older magpie
+// sends "1".
 const RouterHeader = "X-Magpie-Router"
+
+// hubHopsMax is the most routers a request may have come through: past it,
+// routers that each have the next behind them have come round (one an
+// older magpie sends on with "1" too).
+const hubHopsMax = 8
 
 type fromRouterKey struct{}
 
-// WithRouter is ctx a request of another magpie's router.
-func WithRouter(ctx context.Context) context.Context {
-	return context.WithValue(ctx, fromRouterKey{}, true)
+// WithRouter is ctx a request of another magpie's router, which came
+// through the routers via (RouterHeader's).
+func WithRouter(ctx context.Context, via ...string) context.Context {
+	return context.WithValue(ctx, fromRouterKey{}, append([]string{}, via...))
 }
 
 // FromRouter is whether ctx is a request of another magpie's router: the
 // servers behind this one that are a Remote magpie's router (HubServer's
 // Bridge) aren't listed or run for it.
 func FromRouter(ctx context.Context) bool {
-	on, _ := ctx.Value(fromRouterKey{}).(bool)
+	_, on := ctx.Value(fromRouterKey{}).([]string)
 	return on
+}
+
+// RouterVia is RouterHeader's value for a request this magpie's router
+// sends on for the request of ctx: the routers ctx's came through, then
+// this one.
+func RouterVia(ctx context.Context) string {
+	via, _ := ctx.Value(fromRouterKey{}).([]string)
+	if len(via) > hubHopsMax {
+		via = via[len(via)-hubHopsMax:]
+	}
+	return strings.Join(append(slices.Clone(via), catalog.Self()), ",")
+}
+
+// routerVia is the routers RouterHeader says r came through.
+func routerVia(r *http.Request) []string {
+	var via []string
+	for _, v := range strings.Split(r.Header.Get(RouterHeader), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			via = append(via, v)
+		}
+	}
+	return via
+}
+
+// routerLoop is whether a request that came through the routers via has
+// come round: this router is one of them (a server in the Library at this
+// magpie's own /mcp/magpie/hub, JiasongShao on X: each list asked the
+// router again, without end, until threads and memory ran out), or more
+// routers than hubHopsMax.
+func routerLoop(via []string) bool {
+	return len(via) > hubHopsMax || slices.Contains(via, catalog.Self())
+}
+
+const errHubLoop = "This is magpie's own MCP router, reached through itself: a server in magpie's Library points back at the router (an address under " + HubMCPAll + "), directly or through another magpie's. It gives nothing to itself, so the loop ends here; remove that server in magpie's Library → MCP."
+
+// hubLoopCall answers a request of the router to itself (routerLoop): no
+// server, no tool, and why.
+func hubLoopCall(m mcpMessage) (any, map[string]any) {
+	switch m.Method {
+	case "initialize":
+		return map[string]any{
+			"protocolVersion": mcpVersion(m),
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "magpie", "title": "Magpie MCP hub", "version": Version},
+			"instructions":    errHubLoop,
+		}, nil
+	case "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return map[string]any{"tools": []any{}}, nil
+	case "tools/call":
+		return toolResult(errHubLoop, true), nil
+	}
+	return nil, map[string]any{"code": -32601, "message": "method not found: " + m.Method}
 }
 
 // hubServersOf are the servers behind agent's tools, as the request of
@@ -471,11 +539,46 @@ var MCPHub Hub
 // The hub's budgets: tools/list waits for the servers this long (a server
 // still starting is left out, and listed once it has), and a call this
 // long, under the 60s an MCP client waits for an answer, for the agent to
-// be told which server didn't answer rather than its own timeout.
+// be told which server didn't answer rather than its own timeout. A
+// server with a call timeout of its own in the Library is waited for
+// that long instead (hubWait), and the agents magpie gives the hub are
+// given a timeout past it where their config takes one
+// (library.hubServerFor).
 var (
 	hubListWait = 40 * time.Second
 	hubCallWait = 50 * time.Second
 )
+
+// HubCallWait is how long the hub waits for a call of a server with no
+// call timeout of its own.
+func HubCallWait() time.Duration { return hubCallWait }
+
+// hubWait is how long a call of a server whose own call timeout is d
+// waits: d, else hubCallWait.
+func hubWait(d time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return hubCallWait
+}
+
+// hubLate is why a call of a server whose own call timeout is d ended
+// unanswered: the wait it ran out of, and where a longer one is set.
+func hubLate(d time.Duration) string {
+	if d > 0 {
+		return "it didn't answer in " + hubSecs(d) + ", the call timeout it has in magpie's Library"
+	}
+	return "it didn't answer in " + hubSecs(hubCallWait) + "; a longer call timeout can be given to it in magpie's Library → MCP, under Advanced"
+}
+
+// hubSecs is d in seconds, as the Library's call timeout is set (300s,
+// not 5m0s); a wait under a second, a test's, as it is.
+func hubSecs(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return strconv.FormatInt(int64(d/time.Second), 10) + "s"
+	}
+	return d.String()
+}
 
 const hubBody = 4 << 20
 
@@ -490,7 +593,14 @@ func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get(RouterHeader) != "" {
-		r = r.WithContext(WithRouter(r.Context()))
+		via := routerVia(r)
+		if routerLoop(via) {
+			serveMCP(w, r, "magpie's MCP hub", "magpie", hubBody, func(_ *http.Request, m mcpMessage) (any, map[string]any) {
+				return hubLoopCall(m)
+			})
+			return
+		}
+		r = r.WithContext(WithRouter(r.Context(), via...))
 	}
 	r = r.WithContext(WithHubVisitor(r.Context(), hubVisitor(r)))
 	serveMCP(w, r, "magpie's MCP hub", "magpie", hubBody, func(r *http.Request, m mcpMessage) (any, map[string]any) {
@@ -844,6 +954,15 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 			say += "\n" + held
 		}
 		say = hubAbout(ss, here, say)
+		// the Library's skills, for an agent on another computer
+		// (hub_skills.go): a line of their own, past hubSayMax
+		if give, why := hubSkillsFor(r); give {
+			if line := hubSkillsLineFor(hubSkillsOfAgent(agent)); line != "" {
+				say += "\n" + line
+			}
+		} else if why != "" {
+			say += "\n" + why
+		}
 		if MCPHub == nil || !MCPHub.On() {
 			say = errHubOff
 		}
@@ -881,7 +1000,10 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 			}
 		}
 		if hubCodeOn(len(ts)) {
-			list = append(list, hubCodeSpec(where, onDemand, hubSkillsOf(agent)))
+			list = append(list, hubCodeSpec(where, onDemand, hubSkillsOf(agent), hubCodeBudget(ts)))
+		}
+		if give, _ := hubSkillsFor(r); give && len(hubSkillsOfAgent(agent)) > 0 {
+			list = append(list, hubSkillSpec(where))
 		}
 		return map[string]any{"tools": list}, nil
 	case "tools/call":
@@ -895,6 +1017,13 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 		}
 		if MCPHub == nil || !MCPHub.On() {
 			return toolResult(errHubOff, true), nil
+		}
+		if p.Name == hubSkillTool {
+			if give, why := hubSkillsFor(r); give {
+				return hubSkillGet(agent, p.Arguments), nil
+			} else if why != "" {
+				return toolResult(why, true), nil
+			}
 		}
 		ts := hubTools(r.Context(), agent)
 		// the two tools an agent given its tools on demand calls them by
@@ -956,7 +1085,7 @@ func hubToolNamed(ctx context.Context, ts []hubTool, agent, name string) (hubToo
 		if !access.Caller(ctx).MCPAllows(sv.Name, tool) {
 			continue
 		}
-		t := hubTool{HubTool: HubTool{Server: sv.Name, Tool: tool}, name: name}
+		t := hubTool{HubTool: HubTool{Server: sv.Name, Tool: tool, Wait: sv.Wait}, name: name}
 		for _, l := range ts {
 			if l.Server == sv.Name {
 				t.Roots = l.Roots
@@ -1012,13 +1141,13 @@ func (s *Server) hubMCPRun(r *http.Request, agent string, t hubTool, args json.R
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage(`{}`)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), hubCallWait)
+	ctx, cancel := context.WithTimeout(r.Context(), hubWait(t.Wait))
 	defer cancel()
 	res, err := MCPHub.Call(ctx, agent, t.Server, t.Tool, args)
 	if err != nil {
 		why := err.Error()
 		if ctx.Err() != nil && r.Context().Err() == nil {
-			why = "it didn't answer in " + hubCallWait.String()
+			why = hubLate(t.Wait)
 		}
 		return toolResult("The MCP server "+t.Server+" couldn't run "+t.Tool+": "+why, true)
 	}

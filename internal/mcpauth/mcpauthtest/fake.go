@@ -65,6 +65,18 @@ type Fake struct {
 	// registration response lets it: the token endpoint takes it as
 	// registered
 	Assign string
+	// PathAppendMetadata serves the authorization server metadata at
+	// <issuer>/.well-known/oauth-authorization-server instead of RFC 8414's
+	// path-inserted URL, while root /.well-known/ paths return an HTML page
+	PathAppendMetadata bool
+	// InvalidPathMetadata serves incomplete JSON at the first RFC 8414
+	// candidate, so discovery must keep trying the later candidates
+	InvalidPathMetadata bool
+	// SplitPathMetadata serves the authorization endpoint and token endpoint
+	// in different candidates, so discovery must not combine their fields
+	SplitPathMetadata bool
+	// MetadataPaths records metadata URLs in the order they were requested
+	MetadataPaths []string
 	// HoldGet, when set, is a server whose GET event stream sends its
 	// headers and then nothing until HoldGet closes, as one with no
 	// notification to send yet does (#7744)
@@ -74,6 +86,9 @@ type Fake struct {
 	Tools []string
 
 	refuse bool // RefuseTokens
+	// renewalStatus is a token endpoint answering every renewal with it
+	// (a 5xx outage, #7915); FailRenewals
+	renewalStatus int
 	// throttle is a token endpoint turning every renewal away with 429
 	// (Throttle), with this Retry-After when it isn't ""
 	throttle     bool
@@ -104,6 +119,11 @@ func New(t *testing.T) *Fake {
 	t.Cleanup(f.Server.Close)
 	f.URL = f.Server.URL + "/mcp"
 	issuer := f.Server.URL + "/oauth"
+	markMetadata := func(r *http.Request) {
+		f.mu.Lock()
+		f.MetadataPaths = append(f.MetadataPaths, r.URL.Path)
+		f.mu.Unlock()
+	}
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
 		if f.NoMetadata {
 			http.NotFound(w, r)
@@ -115,7 +135,7 @@ func New(t *testing.T) *Fake {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"resource": f.URL, "authorization_servers": []string{issuer}, "scopes_supported": scopes})
 	})
-	mux.HandleFunc("/.well-known/oauth-authorization-server/oauth", func(w http.ResponseWriter, r *http.Request) {
+	writeASMetadata := func(w http.ResponseWriter) {
 		m := map[string]any{
 			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
 			"registration_endpoint": issuer + "/register", "code_challenge_methods_supported": []string{"S256"},
@@ -129,6 +149,53 @@ func New(t *testing.T) *Fake {
 			m["grant_types_supported"] = []string{"authorization_code", "refresh_token"}
 		}
 		json.NewEncoder(w).Encode(m)
+	}
+	mux.HandleFunc("/.well-known/oauth-authorization-server/oauth", func(w http.ResponseWriter, r *http.Request) {
+		markMetadata(r)
+		if f.SplitPathMetadata {
+			json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize"})
+			return
+		}
+		if f.InvalidPathMetadata {
+			json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize"})
+			return
+		}
+		if f.PathAppendMetadata {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, "<!doctype html><html><body>SPA</body></html>")
+			return
+		}
+		writeASMetadata(w)
+	})
+	mux.HandleFunc("/.well-known/openid-configuration/oauth", func(w http.ResponseWriter, r *http.Request) {
+		markMetadata(r)
+		if f.SplitPathMetadata {
+			json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "token_endpoint": issuer + "/token"})
+			return
+		}
+		if f.PathAppendMetadata {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, "<!doctype html><html><body>SPA</body></html>")
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/oauth/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		markMetadata(r)
+		if f.PathAppendMetadata {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, "<!doctype html><html><body>SPA</body></html>")
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/oauth/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		markMetadata(r)
+		if !f.PathAppendMetadata {
+			http.NotFound(w, r)
+			return
+		}
+		writeASMetadata(w)
 	})
 	register := func(w http.ResponseWriter, r *http.Request) {
 		var reg map[string]any
@@ -225,6 +292,10 @@ func New(t *testing.T) *Fake {
 			offline = offline || slices.Contains(strings.Fields(g.scope), "offline_access")
 		case "refresh_token":
 			f.refreshAsked++
+			if f.renewalStatus != 0 {
+				w.WriteHeader(f.renewalStatus)
+				return
+			}
 			if f.throttle {
 				// Canva's answer (#7451, Asher-S-Wu)
 				if f.retryAfter != "" {
@@ -433,6 +504,14 @@ func (f *Fake) Throttle(retryAfter string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.throttle, f.retryAfter = true, retryAfter
+}
+
+// FailRenewals answers every renewal with status, a token endpoint's
+// outage; 0 renews them again.
+func (f *Fake) FailRenewals(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewalStatus = status
 }
 
 // Unthrottle renews tokens again.

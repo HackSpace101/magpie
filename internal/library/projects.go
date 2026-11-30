@@ -41,6 +41,9 @@ type Project struct {
 	// wrote in each server's entry there (Codex's startup_timeout_sec):
 	// one other than this is the user's
 	Startup map[string]map[string]float64 `json:"startup,omitempty"`
+	// Calls are, by the project's file, the tool timeout magpie wrote in
+	// each server's entry there, as Applied's
+	Calls map[string]map[string]float64 `json:"calls,omitempty"`
 	// MadeFiles are the files magpie made to write servers in, listed in
 	// the .gitignore and taken away again once nothing's left in them
 	MadeFiles []string `json:"madeFiles,omitempty"`
@@ -122,22 +125,30 @@ type Project struct {
 // (getProjectSkillsDir, @tencent-ai/codebuddy-code 2.164.0) and Command
 // Code .commandcode/skills (commandcode.ai/docs/skills), TRAE CN
 // .trae/skills (its workbench's joinPath(workspace, ".trae", "skills"),
-// 2.3.105403; docs.trae.cn/ide_skills). DeepSeek Harness
-// reads <projectRoot>/.dsh/skills and <projectRoot>/.agents/skills, the
+// 2.3.105403; docs.trae.cn/ide_skills), Qwen Code .qwen/skills
+// (getSkillsBaseDirs in packages/core/src/skills/skill-manager.ts, QwenLM/
+// qwen-code 0011d3aa, with .agents/skills; createProjectResourcePaths in
+// v1.0.0-preview.2, whose .agents/skills a setting turns on). DeepSeek
+// Harness reads <projectRoot>/.dsh/skills and <projectRoot>/.agents/skills, the
 // project root being the nearest folder up from where it runs with a .git
 // in it, else that folder itself (the provider's roots and findProjectRoot,
 // @deepseek-ai/dsh-skill-filesystem 0.2.1-rc.5, mounted by dsh-base's
 // cordis.patch.yml in every profile; the same since 0.0.1-rc.3), so it is
 // given the shared one. A project folder inside a repository but not at
 // its root isn't read by dsh: run there, it looks in the repository's
-// root (#5172). MiMo Code, Crush,
-// ZCode and oh-my-pi say of no project folder magpie can rely on.
+// root (#5172). Bub reads <workspace>/.agents/skills (iter_skill_roots,
+// bub/skills.py 0.6.2). oh-my-pi's native discovery walks project ancestors
+// for .omp/skills (loadSkills, can1357/oh-my-pi e045d0a1); unlike its shared
+// .agents/skills support, the native folder does not need version 11 or
+// skills.enableAgentsProject. MiMo Code, Crush and ZCode say of no project
+// folder magpie can rely on.
 var projectSkillsDirs = map[string]string{
 	"claude":      ".claude/skills",
 	"codex":       ".agents/skills",
 	"gemini":      ".agents/skills",
 	"opencode":    ".agents/skills",
 	"pi":          ".agents/skills",
+	"omp":         ".omp/skills",
 	"cursor":      ".agents/skills",
 	"copilot":     ".agents/skills",
 	"agy":         ".agents/skills",
@@ -150,11 +161,13 @@ var projectSkillsDirs = map[string]string{
 	"dsh":         ".agents/skills",
 	"ds-bot":      ".agents/skills",
 	"dim":         ".agents/skills",
+	"bub":         ".agents/skills",
 	"qoder":       ".qoder/skills",
 	"qoder-cn":    ".qoder/skills",
 	"codebuddy":   ".codebuddy/skills",
 	"commandcode": ".commandcode/skills",
 	"trae-cn":     ".trae/skills",
+	"qwen":        ".qwen/skills",
 }
 
 // ProjectSkillsDir is the folder, in a project, an agent reads its skills
@@ -717,6 +730,9 @@ type ProjectView struct {
 	// read-only (#7245)
 	Own     map[string][]OwnResource `json:"own,omitempty"`
 	Missing bool                     `json:"missing,omitempty"` // the folder is gone
+	// DshRoot is where dsh reads project skills when this folder is below
+	// that root, so the page can explain why its local skills don't reach it
+	DshRoot string `json:"dshRoot,omitempty"`
 	// Problems are, by skill ("" for the project's own), what couldn't be done
 	Problems map[string]string `json:"problems,omitempty"`
 }
@@ -775,6 +791,7 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 			v.Missing = true
 		} else {
 			v.Own = p.ownResources()
+			v.DshRoot = dshProjectRoot(p.Dir)
 		}
 		for _, x := range problems {
 			if x.Agent == p.Dir {

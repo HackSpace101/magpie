@@ -40,6 +40,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/shortcut"
 	"github.com/yetone/magpie/internal/tui"
+	"github.com/yetone/magpie/internal/tuihelper"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -79,6 +80,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie restore [--no-agents] [--no-library] <file> put a backup in on this machine; its usage history is merged with the one here
                                                      --no-usage on either: the usage history left out
                                                      --sign-ins on backup: the subscriptions' and plugins' sign-ins too, sealed (off unless given); --no-sign-ins on restore leaves them out
+                                                     --agent-settings on backup: Claude Code's, Codex's and Pi's own settings, without magpie's keys or any secret (off unless given); --no-agent-settings on restore leaves them out
   magpie uninstall [--yes]                           disconnect every agent, putting back what each had, then remove magpie's service and files
                                                      --keep-data: all but deleting magpie's settings, providers and usage
   magpie data [move <folder>|move --home]            where magpie keeps its files and cache, and moving them to another disk (a link is left where they were)
@@ -105,7 +107,7 @@ const usage = `magpie — one place to pick every agent's model
                                   or only the models ticked for it, a new one off until it is ticked
   magpie search [add <api> <key>|rm <api>]   Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Doubao Search (Volcengine), Yuanbao Search (Tencent Cloud), TinyFish or SearXNG for web search when no provider can search
   magpie groups                   routing groups: several models agents pick as one, group/<id>
-  magpie group add <name> models=<m1>,<m2> [routing=smart|order|rotate|usage|pace|weight|free|fast|cheap|drain|pace-drain|expiring|fit] [stays=auto|session|turn|off]
+  magpie group add <name> models=<m1>,<m2> [routing=smart|order|rotate|usage|pace|weight|free|fast|cheap|drain|pace-drain|expiring|free-cheap|fit] [stays=auto|session|turn|off]
   magpie group <id> | set <id> k=v… | rm <id>   show, change or remove one (magpie group help for more)
   magpie accounts [agent] [--json]  every subscription magpie knows, with each one's allowance used and when it resets
   magpie accounts add <agent>     sign in to one more Claude, ChatGPT or Google (Gemini CLI, Antigravity) subscription
@@ -123,6 +125,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie accounts alias <agent> <email> [<name>|--clear]   a name of your own for an account, shown on its card, in the menu bar and in magpie quota
   magpie accounts switch-only codex [on|off]   only switch Codex's own sign-in to an account with room; its requests go straight to OpenAI, never through magpie
   magpie accounts switch-only claude [on|off]  only switch Claude Code's own sign-in to an account with room; magpie serves no requests on the Claude accounts
+  magpie accounts switch-only agy-cli [on|off] picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on them
+  magpie accounts auto-switch agy-cli [on|off] with switch-only on, sign agy in to the next account with room when the one it is on runs low (off by default)
   magpie claude-code [install [--yes]|remove]   the Claude Code a Claude subscription runs; install downloads Anthropic's own build, checked against its manifest, for a server or container without one
   magpie plugin [add <package>|rm|update|on|off|login <provider>|logout <provider>]
                                   OpenCode provider plugins and pi packages: subscriptions signed in to, and served, through a plugin
@@ -146,6 +150,7 @@ const usage = `magpie — one place to pick every agent's model
                                   version and listen address, also in <config folder>/gateway.json
   magpie mtls [on|off|issue <device>|list|revoke <device>]
                                   require a client certificate magpie issued from other computers (mTLS)
+  magpie lan [on|off]             share the gateway with other computers on this network, or keep it on this computer (127.0.0.1)
   magpie https [on|off|import <files>|remove|ca]
                                   other computers call magpie at https://, with your certificate or one magpie's own CA signs
   magpie heap [<file>]            a Go heap profile of the running magpie, with its memory numbers, for a report of it using too much memory
@@ -182,8 +187,9 @@ const usage = `magpie — one place to pick every agent's model
   magpie sessions read [on|off all|<agent>…]   which agents' session history magpie may read (none until allowed)
   magpie sessions search <words…> [--agent <a>] [--days N|today|all] [--limit N] [--json]
                                   every agent's sessions that said those words, newest first, with where
-  magpie sessions show <agent:id> [--find <words>] [--from N] [--max-chars N] [--json]
-                                  one session's conversation as text, from where the words were said
+  magpie sessions show <agent:id> [--find <words>] [--from N] [--max-chars N] [--full] [--json]
+                                  one session's conversation as text, from where the words were said;
+                                  --full gives each message whole (cut at 8000 characters otherwise)
   magpie quota [<provider>] [--json]  what is left of every subscription, plan and key balance
   magpie quota wait <provider|account> [--timeout <d>] [--quiet]
                                   block until that subscription (any of its accounts) or account has allowance again
@@ -192,6 +198,9 @@ const usage = `magpie — one place to pick every agent's model
   magpie statusline [<provider|account>]   one line for Claude Code's status line: the session's model and each account's windows
   magpie sync                     refresh the model catalog and vendor model lists
   magpie agents                   list every supported agent
+  magpie agent config <agent> --gateway <url> (--key-env <NAME>|--key <key>|-) [--model <m>] [--models <a,b>] [--version <v>] [--json]
+                                  an agent's config files for a computer magpie isn't on (codex, claude, opencode, dsh),
+                                  printed with their paths under its HOME; nothing is written here
   magpie settings [list|get <key>|set <key> <value>|reset <key>] [--json]
                                   every setting the window's Settings page saves, read and set as it saves them (magpie settings help)
   magpie update [check] [--proxy <url>] [--mirror <prefix>] [--addr host:port] [--force]
@@ -227,6 +236,17 @@ func Main(v string) {
 		// internal: a run_code script, in a process of its own; it reads
 		// and writes no file of magpie's
 		os.Exit(coderun.Main())
+	}
+	if len(os.Args) > 1 && os.Args[1] == tuihelper.Command {
+		// internal: a plugin's terminal for an agent's interactive mode. It
+		// runs before magpie reads its environment: the plugin starts it
+		// with the agent's HOME (an account's own), where magpie has no
+		// folders and makes none
+		if err := tuihelper.Run(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "magpie:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	// before anything reads or writes a file: no home, or a relative one,
 	// would put the agents' configs and magpie's keys under the working
@@ -427,6 +447,11 @@ func run(args []string) error {
 		// magpie's CA and the client certificates it issued: nothing
 		// else is read or moved
 		return mtlsCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "lan" {
+		// Share on local network: the setting, which the serving gateway
+		// follows, nothing else
+		return lanCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "https" {
 		// HTTPS for other computers: the setting, the certificate and
@@ -653,7 +678,12 @@ func run(args []string) error {
 		shown, hidden := settings.Arrange(settings.Load(), agent.Detected(), func(a *agent.Agent) string { return a.ID })
 		return list(append(shown, hidden...), true, len(shown))
 	case "agents":
+		if len(args) > 1 {
+			return agentConfigCmd(args[1:])
+		}
 		return list(agent.All(), false, -1)
+	case "agent":
+		return agentConfigCmd(args[1:])
 	case "sync":
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

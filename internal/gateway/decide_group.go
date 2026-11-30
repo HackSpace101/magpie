@@ -241,6 +241,10 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		last := i == len(cs)-1
 		at := time.Now()
 		went = c.model
+		var keyID, keyName string
+		if c.p.Account == nil && c.p.Key != "" {
+			keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
+		}
 		s.trace.update(tr, func(t *Route) {
 			t.Provider = c.p.ID
 			t.Tries = append(t.Tries, Try{ID: c.rest, Model: c.model, Start: at})
@@ -253,7 +257,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 				try.Done, try.Status, try.Millis, try.Error, try.Fail, try.Rest = true, status, ms, msg, fail, rest
 				if status < 400 || last || r.Context().Err() != nil {
 					t.Done, t.Status, t.Error, t.Millis, t.Tokens = true, status, msg, time.Since(start).Milliseconds(), used.Input+used.Output
-					t.Usage = routeUsage(c.p.ID, c.model, used)
+					t.Usage = routeUsage(c.p.ID, c.model, keyID, used)
 				}
 			})
 		}
@@ -298,7 +302,9 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		}
 		if status >= 400 {
 			fail, rest = s.decideFailed(c, status, header, b)
-			if !last && retryable(status, b) {
+			// WorkBuddy's 400 11133 is its model's moment (wbModelState):
+			// the next one is asked, and nobody rests (decideFailed)
+			if !last && (retryable(status, b) || wbModelState(c.p, status, b)) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
 				continue
@@ -309,10 +315,6 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		tried(status, errMsg, fail, rest, used)
 		if status < 400 {
 			servedCandidate(c, used.Input+used.Output)
-		}
-		var keyID, keyName string
-		if c.p.Account == nil && c.p.Key != "" {
-			keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
 		}
 		call.Status, call.Error, call.Fallback = status, errMsg, strings.Join(skipped, "; ")
 		call.Usage = Usage{Input: use.Usage.Input, Output: use.Usage.Output, Served: use.Model}

@@ -963,7 +963,8 @@ func claudeIn(at place) *Agent {
 	// picked since stands for another model, or none of magpie's
 	wroteAlias := func() bool {
 		m, _ := edit.GetJSON(path, "model")
-		if at.id != "" || !contains(claudeTiers, strings.TrimSuffix(m, "[1m]")) {
+		alias := strings.TrimSuffix(m, "[1m]")
+		if at.id != "" || (!contains(claudeTiers, alias) && claudeVersionedTierAlias(alias) == "") {
 			return false
 		}
 		was := strings.TrimSuffix(stashShared()[mainKey], "[1m]")
@@ -1203,7 +1204,7 @@ func claudeIn(at place) *Agent {
 		if n == 0 {
 			return dropCompact()
 		}
-		// Claude Code takes the variable as 1000000 at most
+		// Claude Code takes a positive variable within 100000 to 1000000
 		// (claudeCompactCap), and so it is written
 		w := strconv.Itoa(claudeCompactCap(n))
 		stash(map[string]string{compactKey: w})
@@ -1315,7 +1316,7 @@ func claudeIn(at place) *Agent {
 		sameAs := func(v string, o Option) bool {
 			return claudeSameModel(v, o.Value) || claudeSameModel(v, spell(o.Value))
 		}
-		via := viaMagpieShared("claude", "")
+		via := viaMagpieShared(at.list("claude"), "")
 		// a tier's row is named as its model's would be, the tier first
 		for _, t := range tierWords {
 			v := env(tierEnv(t))
@@ -1360,7 +1361,7 @@ func claudeIn(at place) *Agent {
 		}
 		mark1M := claude1M()
 		var refs []string
-		for _, o := range viaMagpieShared("claude", "") {
+		for _, o := range viaMagpieShared(at.list("claude"), "") {
 			refs = append(refs, mark1M(o.Value))
 		}
 		return refs
@@ -2698,7 +2699,8 @@ func claudeIn(at place) *Agent {
 		ID: "claude", Name: "Claude Code", Icon: "claudecode-color", Aliases: []string{"cc", "claude-code"},
 		UA:  []string{"claude-cli", "claude-code"},
 		Bin: "claude", Dir: filepath.Dir(path), Path: path, signIn: ".credentials.json",
-		claudeSettings: &ClaudeSettings{path: path, distro: at.wsl},
+		synced: claudeSynced, syncedKeys: claudeSyncedKeys,
+		claudeSettings: &ClaudeSettings{path: path, distro: at.wsl, id: at.id},
 		Fields:         fields,
 		ModelAliases:   claudeAliases,
 		Telemetry:      claudeTelemetry(at, path),
@@ -3496,7 +3498,11 @@ func claudeAsk(at place, path, u string) {
 func claudeMain(path string) string {
 	env := func(k string) string { v, _ := edit.GetJSON(path, "env."+k); return v }
 	m, _ := edit.GetJSON(path, "model")
-	if t := strings.TrimSuffix(m, "[1m]"); contains(claudeTiers, t) {
+	t := strings.TrimSuffix(m, "[1m]")
+	if !contains(claudeTiers, t) {
+		t = claudeVersionedTierAlias(t)
+	}
+	if t != "" {
 		m = env(tierEnv(t))
 	}
 	if m == "" {
@@ -3507,6 +3513,19 @@ func claudeMain(path string) string {
 	}
 	m, _ = tierAt(claudeReadOwn(m))
 	return m
+}
+
+// Claude Code 2.1.316 migrates tier aliases to dated model names once. Only
+// those exact family/version/date spellings still name their tier in magpie.
+var claudeVersionedTierAliasRE = lazyre.New(`^(opus|sonnet|haiku|fable)-[0-9]+(?:-[0-9]+)?-[0-9]{8}$`)
+
+func claudeVersionedTierAlias(model string) string {
+	model = strings.TrimSuffix(model, "[1m]")
+	m := claudeVersionedTierAliasRE.FindStringSubmatch(strings.ToLower(model))
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
 }
 
 // claudeReadOwn is a model as settings.json says it, read as magpie serves

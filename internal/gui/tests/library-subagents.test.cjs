@@ -47,7 +47,7 @@ const SUB_AGENTS = [
   { id: "opencode", dir: `${HOME}/.config/opencode/agents` },
   { id: WSL, wsl: true, no: "magpie gives no subagents to an agent in WSL yet" },
 ];
-const MODELS = [{ id: "openai/gpt-6-sol", name: "GPT-6 Sol", note: "OpenAI" }, { id: "group/review", name: "review", group: true }];
+const MODELS = [{ id: "openai/gpt-6-sol", name: "GPT-6 Sol", note: "OpenAI", provider: "openai", providerName: "OpenAI" }, { id: "group/review", name: "review", group: true }];
 const lib = (subagents, held = "") => ({
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
   agents: [agent("claude", "Claude Code"), agent("codex", "Codex"), agent("cursor", "Cursor"), agent("droid", "Droid"), agent("opencode", "OpenCode"), agent(WSL, "Claude Code (Ubuntu)")],
@@ -155,6 +155,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
         const wrapped = async (page, width) => {
           const r = page.locator("#view-library .lib-subagent").first();
+          await page.waitForFunction(() => {
+            const e = document.querySelector("#view-library .lib-subagentdesc");
+            const lineHeight = e && parseFloat(getComputedStyle(e).lineHeight);
+            return Number.isFinite(lineHeight) && lineHeight > 0;
+          });
           const fit = await r.locator(".lib-subagentdesc").evaluate((e) => ({ clipped: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1, lines: Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)) }));
           assert.equal(fit.clipped, false, `the description is cut off at ${width}`);
           assert(fit.lines >= 2, `the description isn't wrapped at ${width}: ${fit.lines} line`);
@@ -176,12 +181,30 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         const { ctx, page } = await open(420);
         const v = page.locator("#view-library");
+        const subMenu = v.locator(".sub-menu");
+        const subMenuPop = page.locator(".sub-menu-pop");
+        const pickTab = async (name) => {
+          await press(page, subMenu);
+          await subMenuPop.waitFor({ state: "visible" });
+          const item = subMenuPop.locator(".pm-item", { has: page.locator(".pm-name", { hasText: name }) });
+          assert.equal(await item.count(), 1, `the phone tab menu has ${name}`);
+          await press(page, item);
+          await subMenuPop.waitFor({ state: "detached" });
+        };
         const row = (name) => v.locator(".lib-subagent").filter({ has: page.locator(".name", { hasText: new RegExp("^" + name + "$") }) });
         const agentsOf = (name) => state.subagents.find((s) => s.name === name)?.agents;
 
-        // the tab, with its count, between Hooks and RTK
-        const tabs = (await v.locator(".lib-tabs button").allTextContents()).map((x) => x.trim());
-        assert.deepEqual(tabs.slice(4, 11), [w("Hooks"), w("Environment variables"), w("Subagents") + " · 1", w("Slash commands"), w("Rules"), w("Claude plugins"), "RTK"]);
+        // the tab, with its count, between Hooks and RTK: on a phone the
+        // strip is hidden and its menu at the top lists the tabs, so a tab
+        // is picked there by its name, never by its place (#8191)
+        await press(page, subMenu);
+        await subMenuPop.waitFor({ state: "visible" });
+        const phoneTabs = (await subMenuPop.locator(".pm-item .pm-name").allTextContents()).map((x) => x.trim());
+        const hooksAt = phoneTabs.indexOf(w("Hooks"));
+        assert(hooksAt >= 0, `the visible phone menu lists Hooks: ${phoneTabs.join(" | ")}`);
+        assert.deepEqual(phoneTabs.slice(hooksAt, hooksAt + 7), [w("Hooks"), w("Environment variables"), w("Subagents") + " · 1", w("Slash commands"), w("Rules"), w("Claude plugins"), "RTK"]);
+        await page.keyboard.press("Escape");
+        await subMenuPop.waitFor({ state: "detached" });
         // the row: what it is for, and what it binds
         assert.equal((await row("reviewer").locator(".lib-subagentdesc").textContent()).trim(), LONG);
         assert.equal((await row("reviewer").locator(".lib-subagentuses").textContent()).trim(), w("Skills: {names}", { names: "tdd" }) + " · " + w("MCP servers: {names}", { names: "github" }));
@@ -208,8 +231,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(200);
         assert.deepEqual(posts.shift(), { what: "subagents/agents", body: { name: "reviewer", agents: ["claude", "codex", "cursor"] } });
         assert.deepEqual(agentsOf("reviewer"), ["claude", "codex", "cursor"]);
-        await press(page, v.locator(".lib-tabs button").nth(5));
-        await press(page, v.locator(".lib-tabs button").nth(6));
+        await pickTab(w("Environment variables"));
+        await pickTab(w("Subagents") + " · 1");
         await v.locator(".lib-subagents-cursor").filter({ hasText: w("The Cursor app has these subagents; its cursor-agent command reads only a project's own .cursor/agents.") }).waitFor();
         await v.locator(".lib-subagents-noskills").filter({ hasText: w("{agents} can't bind skills to a subagent: theirs gets its prompt, and every skill the agent has.", { agents: "Codex, Cursor" }) }).waitFor();
 
@@ -252,18 +275,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await hint("mcp").textContent()).trim(), w("Not bound for {agents}: theirs uses every server the agent has", { agents: "Codex, Cursor, OpenCode" }));
         await edChip("opencode").click();
         assert.equal((await hint("mcp").textContent()).trim(), w("Not bound for {agents}: theirs uses every server the agent has", { agents: "Codex, Cursor" }));
-        // the model from an app menu: the agent's pick at first, then a
-        // routing group, which only Codex is given
+        // the model from the one model picker, the Agents page's (its rail,
+        // its search): the agent's pick at first, then a routing group,
+        // which only Codex is given
         assert.equal((await ed.locator(".lib-subagentmodel").textContent()).trim(), w("Picked by the agent"));
         assert.equal((await hint("model").textContent()).trim(), w("Each agent runs it on the model it picks for a subagent"));
         await ed.locator(".lib-subagentmodel").click();
-        const mmenu = page.locator(".proto-menu");
-        await mmenu.waitFor();
-        assert.equal((await mmenu.locator(".pm-head").textContent()).trim(), w("Model"));
-        assert.deepEqual((await mmenu.locator(".pm-name").allTextContents()).map((x) => x.trim()), [w("Picked by the agent"), "GPT-6 Sol", "review"]);
-        assert.equal((await mmenu.locator(".pm-item", { hasText: "review" }).locator(".pm-note").textContent()).trim(), w("routing group"));
-        await mmenu.locator(".pm-item", { hasText: "review" }).click();
-        await mmenu.waitFor({ state: "detached" });
+        const mpop = page.locator("#pop.model-picker:not([hidden])");
+        await mpop.waitFor();
+        assert.ok(await mpop.locator("#pickerRail:not([hidden]) .rail-item").count() >= 3, "the picker's rail");
+        assert.ok(await mpop.locator("#q").isVisible(), "the picker's search");
+        assert.equal(await page.locator(".proto-menu").count(), 0, "a menu of the page's own");
+        const mrows = mpop.locator("#list li[data-i]");
+        assert.deepEqual((await mrows.locator(".option-words > .v").allTextContents()).map((x) => x.trim()).sort(), [w("Picked by the agent"), "GPT-6 Sol", "review"].sort());
+        // the group among the routing groups, under their head
+        assert.equal(await mpop.locator("#list li.group", { hasText: w("Routing groups") }).count(), 1);
+        await mrows.filter({ hasText: /^review/ }).click();
+        await mpop.waitFor({ state: "hidden" });
         assert.equal((await ed.locator(".lib-subagentmodel").textContent()).trim(), "review");
         assert.equal((await hint("model").textContent()).trim(), w("Not set for {agents}: theirs runs on the model the agent picks", { agents: "Claude Code, Cursor, Droid" }));
         // the skills from an app menu

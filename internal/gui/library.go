@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/mcpauth"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -49,6 +50,14 @@ type subagentModel struct {
 	Name  string `json:"name"`
 	Note  string `json:"note,omitempty"`
 	Group bool   `json:"group,omitempty"`
+	// Provider, ProviderName, Icon and Icons place it in the model
+	// picker as the Agents page does: under its provider, with its logo
+	// (a group's: its providers', stacked)
+	Provider string   `json:"provider,omitempty"`
+	PName    string   `json:"providerName,omitempty"`
+	Icon     string   `json:"icon,omitempty"`
+	Icons    []string `json:"icons,omitempty"`
+	Context  int      `json:"context,omitempty"`
 	// Efforts are the efforts Codex runs it at, when the catalog knows
 	Efforts []string `json:"efforts,omitempty"`
 }
@@ -56,7 +65,10 @@ type subagentModel struct {
 func subagentModels() []subagentModel {
 	out := []subagentModel{}
 	for _, e := range provider.CodexSubagentModels() {
-		m := subagentModel{ID: e.ID, Name: e.Name, Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts}
+		m := subagentModel{ID: e.ID, Name: e.Name, Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
+		if e.Provider != nil && !m.Group {
+			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
+		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
 			m.Note = a.User
 		}
@@ -109,9 +121,21 @@ func libraryRead(res *library.Result, glance bool) (libraryJSON, error) {
 		read = library.Glance
 	}
 	v, err := read(p)
+	if v != nil {
+		libraryPluginIcons(v.Servers)
+	}
 	home, _ := os.UserHomeDir()
 	return libraryJSON{View: v, Result: res, Home: home, Problems: p,
 		SubagentModels: subagentModels(), CodexSubagentModel: provider.CodexSubagentModel()}, err
+}
+
+func libraryPluginIcons(servers []library.ServerView) {
+	for i := range servers {
+		s := &servers[i]
+		if s.Plugin != "" && s.Icon == "" {
+			s.Icon = provider.PluginOwnIcon(plugin.InstalledIcon(s.Plugin))
+		}
+	}
 }
 
 // instructionsJSON answers a change to the instructions: what the page's
@@ -143,6 +167,9 @@ func mcpView(res *library.Result) (mcpJSON, error) {
 	p := lastProblems.p
 	lastProblems.Unlock()
 	v, err := library.ReadMCP(p)
+	if v != nil {
+		libraryPluginIcons(v.Servers)
+	}
 	return mcpJSON{Part: "mcp", MCP: v, Result: res, Problems: p}, err
 }
 
@@ -838,6 +865,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// NoBackup deletes a skill's folder on skills/remove… rather
 			// than moving it to the backups, as the reader picked
 			NoBackup bool `json:"noBackup"`
+			// Delete takes one brought in from the agents out for good on
+			// skills/remove, rather than giving it back to them
+			Delete bool `json:"delete"`
 			// a skill's file saved: its place in the skill, its new text,
 			// and what it held when the page opened it
 			File, Text, Was string
@@ -911,6 +941,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.ImportServer(in.Name)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
+		case "servers/copy-native":
+			// one an agent's own plugin declares, Dir its folder
+			res, err = library.CopyNativeServer(in.Agent, in.Dir, in.Name)
 		case "hooks/save":
 			res, err = library.SaveHook(in.Old, in.Hook)
 		case "env/save":
@@ -1002,7 +1035,11 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/agents-some":
 			res, err = library.SomeSkillsAgents(in.Names, in.Agents, in.On)
 		case "skills/remove":
-			res, err = library.RemoveSkillsHow([]string{in.Name}, !in.NoBackup)
+			if in.Delete {
+				res, err = library.DeleteSkill(in.Name, !in.NoBackup)
+			} else {
+				res, err = library.RemoveSkillsHow([]string{in.Name}, !in.NoBackup)
+			}
 		case "skills/remove-all":
 			res, err = library.RemoveSkillsHow(in.Names, !in.NoBackup)
 		case "skills/group":

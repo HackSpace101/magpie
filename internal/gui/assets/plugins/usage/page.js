@@ -346,7 +346,7 @@ async function readsNote(host) {
   if (!r || r.asked || r.gateway || !r.found?.length || !host.isConnected) return;
   const box = el("div", "reads-note");
   const names = r.found.map((x) => x.name).join(t(", "));
-  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted here yet.", { names })));
+  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted yet.", { names })));
   const go = el("button", "text primary", t("Count {names}", { names }));
   go.type = "button";
   go.onclick = async () => {
@@ -554,11 +554,9 @@ function openRangeMenu(anchor, current, hours, choose, chooseHours) {
   placeMenu(box, anchor);
   anchor.classList.add("open");
   anchor.setAttribute("aria-expanded", "true");
-  const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
   const scroll = (e) => { if (scrollCloses(box, e)) closeProtoMenu(); };
-  // Escape closes; arrows walk the days, a week up or down
+  // Escape closes (holdMenu); arrows walk the days, a week up or down
   const keys = (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeProtoMenu(); anchor.focus({ preventScroll: true }); return; }
     const at = document.activeElement?.dataset?.day;
     const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
     if (!at || !by || !box.contains(document.activeElement)) return;
@@ -570,11 +568,9 @@ function openRangeMenu(anchor, current, hours, choose, chooseHours) {
     if (d.getMonth() !== shown.getMonth() || d.getFullYear() !== shown.getFullYear()) shown = new Date(d.getFullYear(), d.getMonth(), 1, 12);
     draw(k);
   };
-  document.addEventListener("mousedown", outside, true);
-  document.addEventListener("keydown", keys, true);
-  document.addEventListener("scroll", scroll, true);
-  addEventListener("resize", closeProtoMenu);
-  protoMenu = { box, anchor, outside, keys, scroll, done: null };
+  // the hours and the times typed in bring a phone's keyboard up: holdMenu
+  // keeps the menu open for it
+  holdMenu(box, anchor, keys, scroll);
   (grid.querySelector(".rm-day.end") || grid.querySelector(".rm-day.today") || quick.firstChild).focus({ preventScroll: true });
 }
 
@@ -1069,6 +1065,7 @@ function usageSum(groups) {
 function renderUsage() {
   const u = usage;
   const view = $("#view-usage");
+  redrawSpendCards();
   showUsageFolds();
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
@@ -1088,7 +1085,7 @@ function renderUsage() {
   if (empty) {
     stats.classList.add("empty");
     const none = noCallsIn(period);
-    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through the gateway and the calls Claude Code's and Codex's own session files record are counted here, with no provider set up.")));
+    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through magpie are counted here. Agents' own calls are under Requests › not through magpie.")));
     readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
@@ -1512,15 +1509,50 @@ async function hideUsageAgent(id, hide) {
 let quotaHidOpen = false; // the hidden cards listed under their line
 let usagePeek = ""; // a card a menu bar cell asked for, shown though hidden
 new MutationObserver(() => { if ($("#view-usage").hidden) usagePeek = ""; }).observe($("#view-usage"), { attributes: true, attributeFilter: ["hidden"] });
-const cardHideKind = (q) => q.balance && !q.windows?.length && !q.plan ? "balance" : "plan";
+const cardHideKind = (q) => q.spend ? "spend" : q.balance && !q.windows?.length && !q.plan ? "balance" : "plan";
 const cardHideKey = (q) => trayCardID(q) + "|" + cardHideKind(q);
 // the keys a card as drawn stands for: a plan's card carrying its key's
 // balance (keyCards) hides both
 const cardHideKeys = (q) => [cardHideKey(q), ...(q.balanceCard ? [q.balanceCard + "|balance"] : [])];
 const hiddenCards = () => new Set(state.settings?.usageCardsHidden || []);
 const cardPeeked = (q) => !!usagePeek && (trayCardID(q) === usagePeek || q.provider === usagePeek);
-// overviewCards: the cards the Overview draws, a provider's keys sharing
-// one balance already one card (sharedBalances), the hidden left out
+// spendCards: a card for each provider the period's calls went to that
+// has none of its own, no balance or plan to read (Puremilk_chun on X: a
+// pay-as-you-go DashScope key had no card at all): what magpie counted of
+// it, from the summary (usage.providers). One with no call in the period
+// has nothing to say, as in the Models list.
+function spendCards(list) {
+  const has = new Set(list.map((q) => q.provider));
+  return (usage?.providers || []).filter((g) => g.calls && !has.has(g.id))
+    .map((g) => ({ provider: g.id, name: g.name, icon: g.icon, windows: [], spend: g }));
+}
+const withSpendCards = (list) => list && [...list, ...spendCards(list)];
+// spendRow: such a card's figures, laid out as a balance's: what the calls
+// cost (their count when no price is known), then the calls and tokens
+function spendRow(sub) {
+  const g = sub.spend, cost = fmtCost(g, sub.provider), tokens = usageTokens(g);
+  const b = el("div", "quota-balance quota-spend");
+  b.title = t("Calls through magpie in this period: the provider tells no balance magpie can read");
+  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || fmtN(g.calls)));
+  const line = [cost && spendCalls(g), tokens && t("{n} tokens", { n: fmtN(tokens) })].filter(Boolean);
+  if (line.length) b.append(el("div", "quota-read", line.join(" · ")));
+  return b;
+}
+const spendCalls = (g) => t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) });
+// spendText: the same in one line, for the table
+const spendText = (sub) => [fmtCost(sub.spend, sub.provider), spendCalls(sub.spend)].filter(Boolean).join(" · ");
+// the cards follow the summary: drawn again when its providers' figures
+// change, a period picked or a call made
+let spendDrawn = "";
+function redrawSpendCards() {
+  const now = JSON.stringify(usage?.providers || []);
+  if (now === spendDrawn) return;
+  spendDrawn = now;
+  if (quotas) renderQuotas();
+}
+// overviewCards: the cards the Overview draws (withSpendCards), a
+// provider's keys sharing one balance already one card (sharedBalances),
+// the hidden left out
 function overviewCards(list) {
   const hid = hiddenCards();
   list = sharedBalances(list);
@@ -1647,10 +1679,24 @@ function quotaCardMenu(target, card, subs, from) {
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
   ]);
 }
+// keysMore: a provider's card of many keys, the rest behind "Show {n}
+// more keys" (usageKeysAll, kept in app.js beside keysFolded)
+function keysMore(provider, n) {
+  const b = el("button", "text quota-keys-more", n ? t("Show {n} more keys", { n }) : t("Show fewer keys"));
+  b.type = "button";
+  b.setAttribute("aria-expanded", String(!n));
+  b.onclick = () => {
+    if (n) usageKeysAll.add(provider); else usageKeysAll.delete(provider);
+    keep("usageKeysAll", [...usageKeysAll]);
+    renderQuotas();
+    backToReader($("#view-usage"));
+  };
+  return b;
+}
 // hiddenQuotas: the cards the Overview leaves out, those the line lists
 function hiddenQuotas() {
   const hid = hiddenCards();
-  return quotas && hid.size ? sharedBalances(quotas).filter((q) => hid.has(cardHideKey(q)) && !cardPeeked(q)) : [];
+  return quotas && hid.size ? sharedBalances(withSpendCards(quotas)).filter((q) => hid.has(cardHideKey(q)) && !cardPeeked(q)) : [];
 }
 // renderQuotaHid: the line under the cards saying how many are hidden,
 // opening them, each with Unhide, and Show all
@@ -1683,7 +1729,7 @@ function renderQuotaHid() {
     r.dataset.id = cardHideKey(q);
     r.append(icon(q.icon));
     const who = el("div", "who");
-    who.append(el("div", "name", quotaName(q)), el("div", "sub", [q.alias || q.user, t(cardHideKind(q) === "balance" ? "Balance" : "Plan")].filter(Boolean).join(" · ")));
+    who.append(el("div", "name", quotaName(q)), el("div", "sub", [q.alias || q.user, t({ balance: "Balance", spend: "Cost" }[cardHideKind(q)] || "Plan")].filter(Boolean).join(" · ")));
     const b = el("button", "text us-unhide", t("Unhide"));
     b.type = "button";
     b.onclick = (e) => { e.stopPropagation(); hideQuotaCards([cardHideKey(q)], false); };
@@ -1869,7 +1915,7 @@ const LED_PAGE = 100;
 let ledMetric = "tokens", ledSplit = "model";
 try {
   const m = localStorage.getItem("magpie.ledMetric");
-  if (["tokens", "cost", "calls", "speed", "traffic"].includes(m)) ledMetric = m;
+  if (["tokens", "cost", "calls", "speed", "ttft", "traffic"].includes(m)) ledMetric = m;
 } catch {}
 // Columns or lines (molvqingtai on Discord), kept per viewer as the metric
 // is; anything but "line", or a read that fails, is columns.
@@ -1918,6 +1964,21 @@ window.openUsageRoute = (route) => {
 window.openUsageOverview = () => {
   if (usageTab === "requests") ledLeave();
   usageTab = "usage";
+  show("usage");
+};
+// the Library's MCP activity sends its reader to the calls themselves:
+// the Requests of MCP tool calls over its period, the filter lent, so it
+// goes once the Requests are left (the owner, 11-27)
+window.openUsageMCP = (p) => {
+  if (ledRoute) ledRouteOff();
+  if (usageTab === "requests") ledLeave();
+  ledReq = null;
+  ledOffset = 0;
+  ledPurpose = "kind:mcp";
+  ledLent.add("purpose");
+  period = p === "24h" ? "last:24h" : p === "30d" ? "30d" : "7d";
+  usageTab = "requests";
+  ledger = null;
   show("usage");
 };
 // the one request a route from Routing listed gives way to the list as it
@@ -2200,6 +2261,10 @@ function ledTierText(r) {
   const parts = [];
   if (r.tier_asked) parts.push(t("asked {tier}", { tier: r.tier_asked }));
   if (r.tier_sent && r.tier_sent !== r.tier_asked) parts.push(t("sent {tier}", { tier: r.tier_sent }));
+  // a fast tier that went out without it: the upstream turned it away and
+  // it was asked again at the usual speed (#8107), or its provider isn't
+  // sent tiers
+  else if (!r.tier_sent && ["priority", "ultrafast", "fast"].includes(r.tier_asked)) parts.push(t("not sent fast"));
   if (r.tier_served) parts.push(t("answered {tier}", { tier: r.tier_served }));
   return parts.join(" · ");
 }
@@ -2229,12 +2294,16 @@ function ledDetail(r) {
   add("Requested", r.req);
   {
     const local = r.source === "log";
-    const where = local ? (r.session_account || r.session_provider || t("Local session"))
+    // agy's own call on the sign-in magpie switched it to: the account
+    // and provider are magpie's record, not the file's
+    const where = r.signed_in ? t(r.signed_in.name)
+      : local ? (r.session_account || r.session_provider || t("Local session"))
       : [r.providerName && t(r.providerName), r.host].filter(Boolean).join(" · ");
     add("Provider", where);
   }
   // the subscription account that answered, or the key it was sent with
   if (r.source !== "log") add("Account", r.providerAccount || r.providerKeyName);
+  else if (r.signed_in) add("Account", r.session_account);
   // the id it went out under, when another than the model's (a variant a
   // plugin picked for the effort, a name set upstream): the model's on hover
   add("Sent", r.wire || r.model, r.wire ? "led-wire" : "", r.wire ? r.model + " → " + r.wire : "");
@@ -2320,6 +2389,19 @@ function ledDetail(r) {
     const masking = split && r.masking_ms > 0 ? Math.min(r.masking_ms, r.own_ms) : 0;
     if (masking) add("Masking", ledTook(masking));
     add("In magpie", ledTook((split ? r.own_ms : r.sent_ms) - masking));
+    // and of it, what a group's classifier kept it waiting, which only its
+    // route has (the ledger keeps no field for it): asked for a group's
+    // call that spent long enough in magpie to have asked one
+    if (split && r.route_id && window.routeDeciding && /^(group|auto)\//.test(r.req || "") && r.own_ms - masking >= 50) {
+      const own = dl.lastElementChild, ownDt = own.previousElementSibling;
+      window.routeDeciding(r.route_id, r.t).then((ms) => {
+        const dec = Math.min(Math.round(ms), r.own_ms - masking);
+        if (!(dec > 0) || own.parentNode !== dl) return;
+        dl.insertBefore(el("dt", "", t("Classifier")), ownDt);
+        dl.insertBefore(Object.assign(el("dd", "led-deciding", ledTook(dec)), { title: t("How long the routing group's classifier took to say which member this turn goes to") }), ownDt);
+        own.textContent = ledTook(r.own_ms - masking - dec);
+      });
+    }
     if (split) {
       if (r.retried_ms > 0) add("Tries that failed first", ledTook(r.retried_ms));
       if (r.queued_ms > 0) add("Waiting for a slot", ledTook(r.queued_ms));
@@ -2330,13 +2412,13 @@ function ledDetail(r) {
   }
   if (r.reasoning) add("Reasoning tokens", ledNum(r.reasoning));
   if (r.session_provider) add("Recorded provider ID", r.session_provider);
-  if (r.session_account) add("Session account", r.session_account);
+  if (r.session_account && !r.signed_in) add("Session account", r.session_account);
   if (r.source === "log" && r.session_account && r.session_official_login) add("Login method", t("Official login"));
   if (r.pricing_model) add("API price reference", r.pricing_model);
   // with the archive on, a request it has no copy of says so: from before
   // it was on, or not through the gateway
   if (!r.archive && !r.computer && (providers?.gateway?.archive?.on ?? state.settings?.requestArchive)) add("Request archive", t("Not archived"), "muted");
-  if (r.source === "log") add("Data source", t("Read from the agent's session file. The account is shown only when local metadata identifies it; no service provider is inferred."), "muted");
+  if (r.source === "log") add("Data source", t(r.signed_in ? "Read from the agent's session file. The account is the one magpie had signed agy in to when the call was made; the call went straight to Google, not through magpie." : "Read from the agent's session file. The account is shown only when local metadata identifies it; no service provider is inferred."), "muted");
   const detail = el("div", "led-detail");
   const box = el("div", "led-box");
   box.append(dl.childElementCount ? dl : el("span", "faint", t("Nothing more was kept of this request")));
@@ -2355,7 +2437,13 @@ function ledDetail(r) {
     cx.append(el("p", "cx-none", t("What was said stays on {computer}: sync shares the usage alone.", { computer: r.computerName || r.computer })));
   } else {
     cx.append(el("p", "cx-none", t("Loading…")));
-    ledLoadContent(r).then((c) => { if (cx.isConnected) cx.replaceChildren(ledContentBox(c)); });
+    ledLoadContent(r).then((c) => {
+      if (!cx.isConnected) return;
+      cx.replaceChildren(ledContentBox(c));
+      // the conversation an agy request the gateway logged was found in:
+      // agy sends no session header (wodtroz on X)
+      if (c.session && !r.session) add("Session ID", c.session);
+    });
   }
   box.append(cx);
   detail.append(box);
@@ -2379,7 +2467,11 @@ function ledLoadContent(r) {
     // the window can hold the next calls of a quick tool loop too: the one that
     // ended nearest the request's own end is its call
     const at = r.source === "log" ? t0 : t0 + (r.ms || 0);
-    const q = new URLSearchParams({ agent: r.agent, session: r.native_session || r.session || "", from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    const session = r.native_session || r.session || "";
+    const q = new URLSearchParams({ agent: r.agent, session, from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    // a request the gateway logged with no session (agy sends none) is
+    // found by its counts, as Usage pairs it with the agent's own step
+    if (!session && r.source !== "log") for (const k of ["in", "out", "cache_read", "cache_write"]) if (r[k]) q.set(k, r[k]);
     const pending = api("usage/requests/content?" + q).catch(() => ({ found: false, why: "read" })).then((c) => {
       if (!c.found && ledContent.get(key) === pending) ledContent.delete(key);
       return c;
@@ -2390,14 +2482,19 @@ function ledLoadContent(r) {
 }
 const LED_WHY = {
   session: "No session was named with this request, so its session file can't be found",
-  agent: "magpie reads the session files of Claude Code, Claude Desktop and Codex only",
+  // the agents whose files say what was said in each request, as the server names them
+  agent: "magpie reads what was said in a request from the session files of {agents}",
+  off: "Reading this agent's session files is turned off in Settings › Privacy",
   missing: "This request isn't in the agent's session files: they may be deleted, moved, or not written yet",
   read: "The session file couldn't be read",
 };
 function ledContentBox(c) {
   const box = el("div", "cx");
   if (!c.found) {
-    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read)));
+    const agents = new Intl.ListFormat(intlLang(), { type: "conjunction" }).format(c.readers || []);
+    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read, { agents })));
+    // its whole conversations are read, on the Sessions page
+    if (c.why === "agent" && c.sessions) box.append(el("p", "cx-none", t("This agent's conversations are on the Sessions page")));
     return box;
   }
   for (const [name, parts] of [["Input", c.input || []], ["Output", c.output || []]]) {
@@ -2421,10 +2518,11 @@ function ledContentBox(c) {
 // server sums it all (the ledger's "series" and "by"); the tray panel's Usage
 // tab draws the same from the same answer.
 
-// the window's chart can also say how fast the replies came (#860)
-// and how many bytes went up to the vendors and came back (songlairui on
-// X: a lot of calls with base64 images weigh on the network)
-const LED_TREND = [...LED_METRICS, ["speed", "Speed"], ["traffic", "Traffic"]];
+// the window's chart can also say how fast the replies came (#860), how
+// long they took to begin (GoForceX on X), and how many bytes went up to
+// the vendors and came back (songlairui on X: a lot of calls with base64
+// images weigh on the network)
+const LED_TREND = [...LED_METRICS, ["speed", "Speed"], ["ttft", "First token"], ["traffic", "Traffic"]];
 // "modelAt" is a model at the provider it went to, so one model's speed at
 // each provider is ranked side by side (inaction on Discord); "callerKey"
 // the gateway key that made it, "none" for calls with none, offered while
@@ -2655,7 +2753,19 @@ function drawLedTools(l) {
   box.replaceChildren();
   if (box.hidden) return;
   const head = el("div", "led-bar");
-  head.append(el("b", "led-spd-t", t("Tool calls")));
+  head.append(el("b", "led-spd-t", t("Tool calls")), el("span", "grow"));
+  // how each server and tool is doing, in the Library's MCP calls view
+  // (the owner, 11-29), on this period where it has one
+  if (!featuresOff.has("library")) {
+    const more = el("button", "text led-tools-more", t("MCP calls"));
+    more.type = "button";
+    more.append(el("span", "led-tools-chev", "›"));
+    more.onclick = async () => {
+      const p = period === "last:24h" || period === "today" ? "24h" : period === "30d" ? "30d" : "7d";
+      if (await window.show("library") !== false) magpie.call("library", "mcpCalls", p);
+    };
+    head.append(more);
+  }
   const table = el("table", "led-spd led-tools by-prov");
   const hr = el("tr");
   for (const [label, cls] of [["Tool", "nm"], ["Calls", "n"], ["Per day", "n"], ["Failed", "n"]]) hr.append(el("th", cls, t(label)));
@@ -2973,7 +3083,7 @@ function ledStyle(host) {
 // of the column ended, with its band softly filled under it, so the top
 // line is the total as the column's top was; speeds don't add up, so each
 // model's line is at its own speed, broken where it had none, over the
-// point's own speed dashed. The tooltip, the hover, a day's pick and the
+// point's own speed dashed, and so is a first token's wait. The tooltip, the hover, a day's pick and the
 // ranking's emphasis are drawLedColumns' own, over the same slots.
 // A smooth line through points [x, y], as d3's curveMonotoneX draws it
 // (Fritsch–Carlson): it bends between points but never past one, so a
@@ -3004,7 +3114,7 @@ function ledLines(g, Y, x0, slot, segs) {
   for (const r of segs) r.remove();
   segs.length = 0;
   if (!l) return;
-  const speed = metric === "speed";
+  const speed = ledMean(metric);
   const { top, list } = ledCategories(l.chartBy ? { by: l.chartBy } : l, split, metric, true);
   const X = (i) => x0 + slot * i, dot = slot >= 12 ? 4.5 : 3;
   const at = (i, v) => [X(i), Y(v)];
@@ -3038,8 +3148,8 @@ function ledLines(g, Y, x0, slot, segs) {
   };
   if (speed) {
     series("\0all", "var(--muted)", totals.map((v) => (v > 0 ? v : null)), null, true);
-    const rest = new Map(pts.flatMap((p) => ledOthers(p.by?.[split] || {}, top, list)).map((c) => [c.id, c]));
-    for (const c of [...top, ...rest.values()]) series(c.id, c.color, pts.map((p) => ledSpeed(p.by?.[split]?.[c.id]) || null));
+    const rest = new Map(pts.flatMap((p) => ledOthers(p.by?.[split] || {}, top, list, metric)).map((c) => [c.id, c]));
+    for (const c of [...top, ...rest.values()]) series(c.id, c.color, pts.map((p) => ledPart(metric, p.by?.[split]?.[c.id] || {}) || null));
     return;
   }
   // from the bottom up: each one's part on what is under it, "Other" last
@@ -3624,7 +3734,7 @@ function ledProviderMore(p) {
     e.stopPropagation();
     if (b.classList.contains("open")) return closeProtoMenu();
     if (!p.deleted) {
-      openProtoMenu(b, merged.map((m) => ({ v: m.id, name: t("Separate {name}", { name: m.name }), literalName: true, note: "List its requests on their own again" })), "", async (id) => {
+      provCombo("provPop", b, { items: merged.map((m) => ({ id: m.id, name: t("Separate {name}", { name: m.name }), note: t("List its requests on their own again") })), head: "Merged providers", align: "right", pick: async (id) => {
         const m = merged.find((x) => x.id === id);
         try {
           await api("usage/deleted", { id, into: "" });
@@ -3633,7 +3743,7 @@ function ledProviderMore(p) {
           await reload();
           status(t("{name}'s requests are listed on their own again", { name: m.name }));
         } catch (err) { status(err.message, "err"); }
-      }, "Merged providers", "sess-menu", "right");
+      } });
       return;
     }
     openProtoMenu(b, [
@@ -3645,10 +3755,10 @@ function ledProviderMore(p) {
   const mergeInto = async () => {
     let into;
     try { into = await api("usage/deleted/into"); } catch (err) { return status(err.message, "err"); }
-    const opts = into.map((x) => ({ v: x.id, name: x.name, literalName: true, note: x.name === x.id ? "" : x.id }));
-    if (!opts.length) return status(t("No provider to merge into"), "err");
-    openProtoMenu(b, opts, "", async (id) => {
-      const to = opts.find((o) => o.v === id);
+    const items = into.map((x) => ({ id: x.id, name: x.name, icon: x.icon, note: x.name === x.id ? "" : x.id }));
+    if (!items.length) return status(t("No provider to merge into"), "err");
+    provCombo("provPop", b, { items, head: "Merge into", align: "right", pick: async (id) => {
+      const to = items.find((x) => x.id === id);
       try {
         await send({ into: id });
         ledProvider = id;
@@ -3656,7 +3766,7 @@ function ledProviderMore(p) {
         await reload();
         status(t("{from}'s requests are listed under {to} now", { from: p.name, to: to.name }));
       } catch (err) { status(err.message, "err"); }
-    }, "Merge into", "sess-menu", "right", false, opts.length > 8 ? "Search providers…" : "");
+    } });
   };
   // the filter's own button takes the name, as a key's row does
   const renameDeleted = () => {
@@ -3726,7 +3836,7 @@ function renderLedger() {
   $("#ledPurpose").title = t("Purpose");
   sessPick($("#ledComputer"), "All computers", ledComputer, computers, "Computer", (v) => { ledComputer = v; ledOwn("computer"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   sessPick($("#ledAgent"), "All agents", ledAgent, l.agents.map((a) => ({ v: a.id, name: a.name, note: "", icon: a.icon || "generic" })), "Agent", (v) => { ledAgent = v; ledOwn("agent"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
-  sessPick($("#ledProvider"), "All providers", ledProvider, providers.map((p) => ({ v: p.id, name: t(p.name), note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), "Provider", (v) => { ledProvider = v; ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  provCombo("provPick", $("#ledProvider"), { items: providers.map((p) => ({ id: p.id, name: t(p.name), icon: p.icon, note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), value: ledProvider, all: "All providers", head: "Provider", pick: (v) => { ledProvider = v; ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); } });
   ledProviderMore(providers.find((p) => p.id === ledProvider));
   // a model beside the provider (OHHHHHH05 on X): the models the other filters keep, by tokens;
   // the page's totals, cells and chart are then that model's, gateway and session-log calls alike
@@ -3924,11 +4034,13 @@ function renderLedger() {
       : search ? [r.providerName && t(r.providerName), r.host, r.providerKeyName].filter(Boolean).join(" · ") || "—"
       : t(r.providerName) + (r.host ? " · " + r.host : "");
     // the provider's logo before its name, as on the Routing page (Jiabubu
-    // on Discord); a session file's record names none for sure
-    const face = !local && providers.find((p) => p.id === r.provider);
+    // on Discord); a session file's record names none for sure, but
+    // agy's own call on the sign-in magpie switched it to is that
+    // provider's (signed_in)
+    const face = r.signed_in || (!local && providers.find((p) => p.id === r.provider));
     const line = el("div", "where-line");
     line.append(...(face ? [icon(face.icon || "generic")] : []), el("div", "where-name", where));
-    const wc = td(line, "where", where);
+    const wc = td(line, "where", r.signed_in ? t(r.signed_in.name) + " · " + where : where);
     const badges = el("div", "source-badges");
     if (local && r.session_account && r.session_official_login) {
       const badge = el("span", "src official", t("OFFICIAL"));
@@ -3949,7 +4061,8 @@ function renderLedger() {
     // that: a row whose name already says it has nothing to add
     if (local && (r.session_account || r.session_provider)) {
       const k = el("span", "src local", t("Local session"));
-      k.title = r.session_provider
+      k.title = r.signed_in ? t("Read from the agent's session file. The account is the one magpie had signed agy in to when the call was made; the call went straight to Google, not through magpie.")
+        : r.session_provider
         ? t("Read from the agent's session file, which names the provider it was set up to call. The name shown is that record, not a route magpie saw.")
         : t("Read from the agent's session file. The account is shown only when local metadata identifies it; no service provider is inferred.");
       badges.append(k);
@@ -3975,6 +4088,19 @@ function renderLedger() {
       const k = el("span", "src search", t(r.provider ? "Web search" : "Search API"));
       k.title = t("magpie asked {api} to search the web for {agent}. The query is not kept, and it is not counted in any total.", { api: r.req || "—", agent: name });
       badges.append(k);
+    }
+    // a badge too long for the capped cell ends in an ellipsis inside it
+    // (@moonnoon94237 on X: the cell's edge cut one mid-letter): its words
+    // go in a box of their own, which text-overflow reaches and a flex
+    // box's own words it doesn't, and its tooltip starts with them whole.
+    // Only a long one gives way: a short one cut down to its floor showed
+    // half a letter and no ellipsis, so it stays whole (a wide character
+    // counts an em, any other about six tenths)
+    for (const b of badges.children) {
+      const words = b.textContent;
+      b.replaceChildren(el("span", "src-t", words));
+      if ([...words].reduce((n, c) => n + (c >= "\u2e80" && c <= "\uffef" ? 1 : 0.6), 0) > 3) b.classList.add("src-long");
+      b.title = b.title && b.title !== words ? words + "\n" + b.title : words;
     }
     if (badges.childElementCount) wc.append(badges);
     // the model sent is what the gateway sent the vendor: a session file has none

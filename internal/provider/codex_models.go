@@ -733,12 +733,12 @@ func CodexCatalog(shown []Entry) []catalog.Model {
 
 // CodexNativeHidden is the ChatGPT account's own model slugs the user took
 // out of Codex's list (HiddenModels), or didn't pick for it when it is
-// shown only the models picked (PickedModels): the backend lists them, and
-// the gateway drops them from its /models answer as it does the ones not
-// picked.
+// shown only the models picked (PickedModels), or turned off for every
+// agent (AgentsOff): the backend lists them, and the gateway drops them
+// from its /models answer as it does the ones not picked.
 func CodexNativeHidden() map[string]bool {
 	_, only := PickedModels("codex")
-	if !only && len(HiddenModels("codex")) == 0 {
+	if !only && len(HiddenModels("codex")) == 0 && len(AgentsOff()) == 0 {
 		return nil
 	}
 	off := ModelOff("codex")
@@ -899,7 +899,8 @@ func buildCodexListTag(kind string) string {
 // (Provider.Off): its picks are kept for when it is switched on again and
 // are not a narrowing now. Usage only narrows the visible native list to
 // none, as it does the general catalog; codexModels keeps hidden jobs. Best
-// in family narrows it to the newest of each family the account lists.
+// in family narrows it to the newest of each family the account lists, Free
+// only to the models it lists free.
 func CodexNativePicked() (map[string]bool, bool) {
 	p, ok := find(All(), "codex")
 	if !ok || p.Off {
@@ -916,6 +917,17 @@ func CodexNativePicked() (map[string]bool, bool) {
 		}
 		// with no list known, the account's own is left whole
 		return keep, len(keep) > 0
+	}
+	if len(p.Models) == 0 && p.FreeOnly {
+		// Free only: the models the account lists free, none when it lists
+		// none free, as Exposed has it; with no list known, the account's
+		// own is left whole
+		avail := p.Available()
+		keep := map[string]bool{}
+		for _, m := range p.FreeOf(settings.Shared(), avail) {
+			keep[m.ID] = true
+		}
+		return keep, len(avail) > 0
 	}
 	if len(p.Models) == 0 {
 		return nil, false
@@ -1136,6 +1148,9 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	// a provider the user added by its address is sent the tier Codex
 	// asks for as it is (hsiangron on X)
 	m.OwnTier = e.Group == "" && e.Provider.Preset == "" && e.Provider.Account == nil && e.Provider.ID != ""
+	// and one the user said serves Fast (#8107) is offered it, on the
+	// entry its vendor lists it under too
+	m.FastOffered = e.Group == "" && e.Provider != nil && FastOffered(*e.Provider, e.Model)
 	// another magpie offers the tiers its own Codex is offered on the
 	// model, and is sent the one Codex asks for as it is (#1234); a
 	// provider plugin, those it says its vendor serves the model at, and
@@ -1192,22 +1207,23 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 // none.
 func CodexSeals(m *catalog.Model, e Entry, members func(id string) []Member) {
 	if e.Group == "" {
-		m.Seals = maySeal(*e.Provider)
+		m.Seals = CodexMaySeal(*e.Provider)
 		return
 	}
 	for _, mb := range members(e.ID) {
-		if maySeal(mb.Provider) {
+		if CodexMaySeal(mb.Provider) {
 			m.Seals = true
 			return
 		}
 	}
 }
 
-// maySeal says p is of no sign-in and speaks the Responses API, as the
-// gateway's canSeal does (its Base, not Speaks: a list asks it of every
-// model).
-func maySeal(p Provider) bool {
-	return p.Account == nil && p.ID != "" && p.Base(Responses) != ""
+// CodexMaySeal says p is a no-sign-in Responses relay that can seal a
+// Codex lead's subagent task. OpenCode Go speaks Responses too, but its
+// gateway serves other vendors' models and does not use ChatGPT's task
+// encryption.
+func CodexMaySeal(p Provider) bool {
+	return p.Account == nil && p.ID != "" && p.Base(Responses) != "" && p.Preset != "opencode-go" && !p.atOpenCodeGo()
 }
 
 // codexFastTier is Fast's service tier as Codex sends it.
