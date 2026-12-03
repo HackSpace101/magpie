@@ -19,7 +19,7 @@
 # Docs: docs/fork/deploy-docker.md
 set -Eeuo pipefail
 
-SCRIPT_VERSION=2026.11.18.2
+SCRIPT_VERSION=2026.12.03.1
 DEFAULT_DIR=/opt/magpie
 DEFAULT_IMAGE=ghcr.io/hackspace101/magpie-gateway
 DEFAULT_SCRIPT_URL=https://raw.githubusercontent.com/HackSpace101/magpie/main/deploy/docker/magpie.sh
@@ -241,7 +241,11 @@ services:
     command: [web, --addr, "0.0.0.0:3430", --no-open]
     environment:
       MAGPIE_WEB_KEY: ${MAGPIE_WEB_KEY:?set MAGPIE_WEB_KEY in .env}
-      MAGPIE_PLUGIN_STREAMS: ${MAGPIE_PLUGIN_STREAMS:-2048}
+      MAGPIE_PLUGIN_STREAMS: ${MAGPIE_PLUGIN_STREAMS:-8192}
+      # Bun's fetch queues past 256 requests in flight by default, which caps
+      # the gateway below MAGPIE_PLUGIN_STREAMS; the plugin host gets 4096
+      # (Bun's own maximum is 65535)
+      BUN_CONFIG_MAX_HTTP_REQUESTS: ${BUN_CONFIG_MAX_HTTP_REQUESTS:-4096}
       MAGPIE_PUBLIC_URL: ${MAGPIE_PUBLIC_URL:-}
       MAGPIE_WEB_URL: ${MAGPIE_WEB_URL:-}
       # with a list, Caddy's own address is on it: magpie sees Caddy's
@@ -458,7 +462,9 @@ install options:
                       a password; 127.0.0.1 keeps it on this host, for ssh -L)
   --gateway-port N    the host port for the gateway (default 3425)
   --web-port N        the host port for the web UI (default 3430)
-  --streams N         MAGPIE_PLUGIN_STREAMS, plugin fetches at once (default 2048)
+  --streams N         MAGPIE_PLUGIN_STREAMS, plugin fetches at once (default 8192)
+  --http-requests N   BUN_CONFIG_MAX_HTTP_REQUESTS, HTTP requests Bun's fetch
+                      may have in flight for plugins, 1-65535 (default 4096)
   --public-url URL    MAGPIE_PUBLIC_URL, the gateway's address for others
   --allow-ips LIST    MAGPIE_ALLOW_IPS: only these addresses may reach magpie,
                       the gateway and the web UI, with a domain too (off: any)
@@ -585,7 +591,7 @@ check_ports() {
 }
 
 cmd_install() {
-	local tag='' domain='' no_domain=0 bind='' web_bind='' public_ip='' gw_port='' web_port='' streams='' public_url='' allow_ips='' tz='' tune=1 image=''
+	local tag='' domain='' no_domain=0 bind='' web_bind='' public_ip='' gw_port='' web_port='' streams='' http_requests='' public_url='' allow_ips='' tz='' tune=1 image=''
 	local web_user='' web_password='' subnet='' caddy_img='' import_from=''
 	DIR=${MAGPIE_DIR:-$DEFAULT_DIR}
 	INSTALL_DOCKER=0
@@ -602,6 +608,7 @@ cmd_install() {
 		--gateway-port) gw_port=${2:?}; shift ;;
 		--web-port) web_port=${2:?}; shift ;;
 		--streams) streams=${2:?}; shift ;;
+		--http-requests) http_requests=${2:?}; shift ;;
 		--public-url) public_url=${2:?}; shift ;;
 		--allow-ips) allow_ips=${2:?}; shift ;;
 		--web-user) web_user=${2:?}; shift ;;
@@ -624,9 +631,15 @@ cmd_install() {
 	if [ -n "$image" ] && [[ ${image##*/} == *[:@]* ]]; then
 		die "--image is the name without a tag ($image); give the tag with --tag"
 	fi
-	for p in "$gw_port" "$web_port" "$streams"; do
+	for p in "$gw_port" "$web_port" "$streams" "$http_requests"; do
 		[ -z "$p" ] || [[ $p =~ ^[0-9]+$ ]] || die "not a number: $p"
 	done
+	if [ -n "$http_requests" ]; then
+		# 10# keeps a leading zero from reading as octal
+		http_requests=$((10#$http_requests))
+		[ "$http_requests" -ge 1 ] && [ "$http_requests" -le 65535 ] ||
+			die "--http-requests takes 1 to 65535 (Bun's own maximum)"
+	fi
 	[ -z "$web_user" ] || [[ $web_user =~ ^[A-Za-z0-9._-]+$ ]] || die "--web-user takes letters, digits and . _ - only"
 	[ -z "$web_password" ] || [[ $web_password != *[[:space:]]* ]] || die "--web-password can't hold a space"
 	[ -z "$subnet" ] || [[ $subnet =~ ^([0-9]{1,3}\.){3}0/(1[6-9]|2[0-4])$ ]] || die "--subnet takes an IPv4 range like 172.29.250.0/24 (a /16 to a /24)"
@@ -665,7 +678,9 @@ cmd_install() {
 		env_set MAGPIE_IMAGE_REF "$(env_get MAGPIE_IMAGE):$(env_get MAGPIE_TAG)"
 	fi
 	[ -n "$streams" ] && env_set MAGPIE_PLUGIN_STREAMS "$streams"
-	[ -n "$(env_get MAGPIE_PLUGIN_STREAMS)" ] || env_set MAGPIE_PLUGIN_STREAMS 2048
+	[ -n "$(env_get MAGPIE_PLUGIN_STREAMS)" ] || env_set MAGPIE_PLUGIN_STREAMS 8192
+	[ -n "$http_requests" ] && env_set BUN_CONFIG_MAX_HTTP_REQUESTS "$http_requests"
+	[ -n "$(env_get BUN_CONFIG_MAX_HTTP_REQUESTS)" ] || env_set BUN_CONFIG_MAX_HTTP_REQUESTS 4096
 	[ -n "$gw_port" ] && env_set MAGPIE_GATEWAY_PORT "$gw_port"
 	[ -n "$web_port" ] && env_set MAGPIE_WEB_PORT "$web_port"
 	# an install from before the password kept the web UI on this host by
@@ -1010,6 +1025,7 @@ cmd_status() {
 	say "image:    $(env_get MAGPIE_IMAGE_REF)"
 	say "previous: $(env_get MAGPIE_PREV_IMAGE_REF)"
 	say "streams:  $(docker exec magpie printenv MAGPIE_PLUGIN_STREAMS 2>/dev/null || echo '?') plugin fetches at once"
+	say "http:     $(docker exec magpie printenv BUN_CONFIG_MAX_HTTP_REQUESTS 2>/dev/null || echo '?') requests Bun's fetch may run at once"
 	say "open files in the container: $(docker exec magpie sh -c 'ulimit -n' 2>/dev/null || echo '?')"
 	say "data:     $DIR/config ($(du -sh "$DIR/config" 2>/dev/null | cut -f1))"
 	# counted without ls, which fails when there is none yet (pipefail)

@@ -102,13 +102,23 @@ sudo magpiectl self-update && sudo magpiectl install   # 更新脚本本身
 | `--web-user` / `--web-password` | `admin` / 随机 | Web 界面的登录信息 |
 | `--web-bind ADDR` | `0.0.0.0` | 设为 `127.0.0.1` 时 Web 界面只在本机，要用 `ssh -L 3430:127.0.0.1:3430` 访问 |
 | `--gateway-port` / `--web-port` | 3425 / 3430 | 宿主机端口 |
-| `--streams N` | 2048 | 插件同时进行的请求数。平均每个请求 30 秒时，大约 4000 RPM |
+| `--streams N` | 8192 | 插件同时进行的请求数。平均每个请求 30 秒时，大约 16000 RPM |
+| `--http-requests N` | 4096 | Bun 的 `fetch` 同时最多发多少个 HTTP 请求（1-65535）。上游用 Bun 默认的 256 |
 | `--domain NAME` | | 改用域名和 HTTPS，见第 6 节 |
 | `--tag` / `--image` | `latest` | 镜像 |
 | `--tz` | Asia/Shanghai | 用量统计按这个时区分天 |
 | `--subnet CIDR` | 172.29.250.0/24 | Docker 网络的网段。只有和别的网络冲突时才需要改 |
 | `--no-tune` | | 不改系统参数 |
 | `--dry-run` | | 只打印要写的内容，什么都不改 |
+
+已有的安装把旧值保存在 `.env` 里，重新 `install` 时没写到的选项保持原样。升级脚本后要应用新的默认值，运行一次：
+
+```bash
+sudo magpiectl self-update
+sudo magpiectl install --streams 8192
+```
+
+`BUN_CONFIG_MAX_HTTP_REQUESTS` 第一次 `install` 时会写入 4096，以后可以用 `--http-requests N` 调整。
 
 **每个账号的限流**：在 Web 界面里打开供应商编辑器 → Advanced，或者用命令：
 
@@ -165,7 +175,7 @@ $D provider rpm <供应商id> 60                          # 每个账号每分�
 | 返回 401 | 没带网关密钥，或者密钥不对 |
 | 返回 403 | 来源 IP 不在 `--allow-ips` 里 |
 | 忘了 Web 界面的密码 | `magpiectl url` |
-| 并发高时请求等很久才失败 | 调大 `--streams`，或者给账号设置排队上限（第 5 节） |
+| 并发高时请求等很久才失败 | 调大 `--streams` 或 `--http-requests`，或者给账号设置排队上限（第 5 节） |
 | 升级后有问题 | `sudo magpiectl rollback` |
 | 卸载 | `cd /opt/magpie && sudo docker compose down`，删除 `/usr/local/bin/magpiectl` 和 `/etc/sysctl.d/99-magpie.conf`，确认不需要数据后再删除 `/opt/magpie` |
 
