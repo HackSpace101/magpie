@@ -21,8 +21,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/edit"
 )
 
@@ -261,6 +259,11 @@ func kimiIn(at place) *Agent {
 	get := func() string { v, _ := edit.GetTOMLTop(path, "default_model"); return v }
 	providerTable := "providers." + magpieID
 	writeMagpie := func() error {
+		// magpie's tables a magpie before 0.1.5239 left after another
+		// tool's block at the end (moshi-hook's), before it, once
+		if err := edit.LiftTOMLTables(path, []string{providerTable, kimiSecondary, kimiSecondary + ".models"}, []string{kimiModelTable}); err != nil {
+			return err
+		}
 		if err := kimiProvider(path, providerTable,
 			edit.KV{Path: "type", Value: "kimi"},
 			edit.KV{Path: "base_url", Value: at.v1()},
@@ -507,7 +510,7 @@ func kimiThinkingOptions(path, model string) []Option {
 		} `toml:"models"`
 	}
 	b, err := edit.Read(path)
-	if err != nil || toml.Unmarshal(edit.TrimBOM(b), &doc) != nil {
+	if err != nil || edit.UnmarshalTOML(b, &doc) != nil {
 		return static(kimiCommonLevels...)
 	}
 	m, ok := doc.Models[model]

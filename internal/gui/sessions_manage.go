@@ -162,12 +162,18 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			Recording bool   `json:"recording"`
 			// Recorded: some gateway conversation text is kept, to delete
 			Recorded bool `json:"recorded"`
+			// KeepDays and KeepMB: how long and how much of it is kept, as
+			// set (0 the default, -1 for ever or no limit), for the
+			// recording card's words
+			KeepDays int `json:"keepDays"`
+			KeepMB   int `json:"keepMB"`
 			// Reads: which agents' own sessions magpie may read; the page
 			// asks first when nothing is decided (asked false)
 			Reads readsJSON `json:"reads"`
 		}{Reads: readsNow(), Agents: []manageAgentJSON{}, Sessions: []managedJSON{}, Terminal: runtime.GOOS == "darwin" && !isWeb(w),
-			Trash: trashJSON(looks), TrashDir: tilde(sessions.TrashDir()), Recording: settings.Shared().GatewayConversations,
-			Recorded: sessions.HasGatewayConversations()}
+			Trash: trashJSON(looks), TrashDir: tilde(sessions.TrashDir()), Recorded: sessions.HasGatewayConversations()}
+		s := settings.Shared()
+		out.Recording, out.KeepDays, out.KeepMB = s.GatewayConversations, s.GatewayKeepDays, s.GatewayKeepMB
 		out.Home, _ = os.UserHomeDir()
 		want := r.URL.Query().Get("agent")
 		gateway := listedGateway(usage.GatewaySessions(time.Time{}, nil))
@@ -281,11 +287,13 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			sort.SliceStable(out.Sessions, func(i, j int) bool {
 				return out.Sessions[i].Last.After(out.Sessions[j].Last)
 			})
-			// the agent's tab counts the rows it lists: a Codex subagent
-			// thread whose parent is gone is no row (keptSubagents)
+			// the agent's tab counts the conversations it lists: a Codex
+			// subagent thread whose parent is gone is no row
+			// (keptSubagents), and one drawn under its conversation is part
+			// of it (sessions.CountConversations, shangyuan0818 on X)
 			for i := range out.Agents {
 				if out.Agents[i].Agent == out.Agent {
-					out.Agents[i].Count = len(out.Sessions)
+					out.Agents[i].Count = sessions.CountConversations(len(out.Sessions), func(i int) *sessions.Session { return &out.Sessions[i].Session })
 				}
 			}
 		}
@@ -326,7 +334,11 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 		// the gateway sessions as listed: those with no native session
 		native := sessions.NativeIDs(map[string]bool{in.Agent: true})[in.Agent]
 		listed := map[string]usage.GatewaySession{}
+		// every gateway session by its key, whose record a native
+		// session's delete hides (sessions.DeleteSeen)
+		seen := map[string]bool{}
 		for _, g := range listedGateway(usage.GatewaySessions(time.Time{}, nil)) {
+			seen[g.Agent+"|"+g.ID] = true
 			if g.Agent == in.Agent && !native[g.ID] {
 				listed[g.ID] = g
 			}
@@ -351,7 +363,7 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			} else if !sessions.Deletable(in.Agent) {
 				err = errors.New("magpie can't delete this agent's sessions")
 			} else {
-				_, err = sessions.Delete(in.Agent, id)
+				_, err = sessions.DeleteSeen(in.Agent, id, func(key string) bool { return seen[key] })
 			}
 			if err != nil {
 				out.Refused = append(out.Refused, refused{ID: id, Error: err.Error(), Active: errors.Is(err, sessions.ErrActive)})

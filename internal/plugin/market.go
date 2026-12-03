@@ -77,6 +77,10 @@ type NPM struct {
 	// magpie.icon, as npm has it: magpie checks and keeps it before the
 	// page shows it, as a GitHub-tagged plugin's (the GUI's listings)
 	Icon string `json:"icon,omitempty"`
+	// Needs is the lowest magpie the latest version runs on, from its
+	// package.json's engines.magpie (needsOf): an update or install of it
+	// waits for a magpie that new (tooNew)
+	Needs string `json:"needs,omitempty"`
 }
 
 // ownIcon is a picture a package.json's magpie.icon gives, as host.js's
@@ -100,7 +104,16 @@ var (
 	marketErr  error // why marketList isn't a list just fetched; nil when it is
 	npmMu      sync.Mutex
 	npmCache   map[string]npmEntry // nil until read from npmCacheFile
+	// npmFailed is why npm's last ask of each package got no answer, and
+	// when: the hourly update look's Last checked says why, as a Check
+	// does (npmSaid). In memory only; npmMu held.
+	npmFailed = map[string]npmFail{}
 )
+
+type npmFail struct {
+	err error
+	at  time.Time
+}
 
 // npmEntry is what npm said of a package, and when; kept on disk beside
 // the market's copy, so a magpie just started shows it before npm answers.
@@ -118,6 +131,11 @@ var (
 	npmEach      = 6 * time.Second
 	npmAll       = 8 * time.Second
 )
+
+// npmAsks are the asks of npm under way, for the tests to wait on: one
+// outlives the Info that started it when Info didn't wait for it, or
+// stopped waiting at npmAll.
+var npmAsks sync.WaitGroup
 
 func npmCacheFile() string { return filepath.Join(filepath.Dir(marketCache()), "plugin-npm.json") }
 
@@ -393,19 +411,27 @@ func infoWithin(ctx context.Context, names []string, age time.Duration) map[stri
 		if hold {
 			wg.Add(1)
 		}
+		npmAsks.Add(1)
 		go func(n string, hold bool) {
+			defer npmAsks.Done()
 			if hold {
 				defer wg.Done()
 			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			c, cancel := context.WithTimeout(bg, npmEach)
-			info, ok := npmInfo(c, n)
+			info, err := npmAsk(c, n)
 			cancel()
-			if !ok {
-				return // npm didn't answer: what it said last
+			if err != nil && !errors.Is(err, errNotFound) {
+				// npm didn't answer: what it said last, and why not
+				npmMu.Lock()
+				npmFailed[n] = npmFail{err, time.Now()}
+				npmMu.Unlock()
+				return
 			}
+			// not on npm: known, and kept, as no version
 			npmMu.Lock()
+			delete(npmFailed, n)
 			npmCached()[n] = npmEntry{info, time.Now()}
 			saveNPM()
 			npmMu.Unlock()
@@ -445,7 +471,10 @@ type npmLatest struct {
 	NPMUser struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
-	Magpie struct {
+	// Engines is read apart (engineMagpie): an old package's engines may
+	// be a list, which mustn't fail reading the rest
+	Engines json.RawMessage `json:"engines"`
+	Magpie  struct {
 		Icon    string          `json:"icon"`
 		Name    string          `json:"name"`
 		Summary json.RawMessage `json:"summary"`
@@ -485,14 +514,6 @@ func repoURL(v any) string {
 		return ""
 	}
 	return s
-}
-
-func npmInfo(ctx context.Context, name string) (NPM, bool) {
-	info, err := npmAsk(ctx, name)
-	if err != nil {
-		return NPM{}, errors.Is(err, errNotFound) // not on npm: known, and kept
-	}
-	return info, true
 }
 
 // npmAsk is what npm says of the package now, or why it said nothing:
@@ -562,6 +583,7 @@ func npmOf(l npmLatest) NPM {
 	info.Repository = repoURL(l.Repository)
 	info.Publisher = person(l.Author)
 	info.Icon = ownIcon(l.Magpie.Icon)
+	info.Needs = needsOf(engineMagpie(l.Engines))
 	if info.Publisher == "" {
 		info.Publisher = l.NPMUser.Name
 	}
@@ -735,10 +757,13 @@ func ReadmeIn(ctx context.Context, name, lang string) (page Page, err error) {
 		}
 	}
 	if IsPath(name) || IsGit(name) {
-		if p, ok := folderLangReadme(Target(name), lang); ok {
-			return p, nil
-		}
-		return folderReadme(Target(name))
+		t := Target(name)
+		return onPath(t, "readme:"+lang, func() (Page, error) {
+			if p, ok := folderLangReadme(t, lang); ok {
+				return p, nil
+			}
+			return folderReadme(t)
+		})
 	}
 	if !pkgName.MatchString(name) {
 		return Page{}, fmt.Errorf("%q isn't an npm package name", name)
@@ -863,7 +888,12 @@ func installedOwn(spec string) (own struct {
 	Icon string `json:"icon"`
 	Name string `json:"name"`
 }) {
-	b, err := os.ReadFile(filepath.Join(Target(spec), "package.json"))
+	root := Target(spec)
+	target := root
+	if st, err := statAt(root, target); err == nil && !st.IsDir() {
+		target = filepath.Dir(target)
+	}
+	b, err := readAt(root, filepath.Join(target, "package.json"))
 	if err != nil {
 		return own
 	}
@@ -938,7 +968,7 @@ func Upgrade(ctx context.Context, name string) error {
 			if err == nil {
 				settleWaiting()
 			}
-			Restart()
+			RestartFor(e.Spec)
 			return err
 		}
 		if Name(e.Spec) == name && !IsPath(e.Spec) {

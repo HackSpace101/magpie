@@ -760,7 +760,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 				fail(400, "no model to draw with: Codex's provider has no matching image model and magpie's Settings → Models → Images → Image generation has none enabled")
 				return
 			}
-			if off, isOff := provider.SwitchedOff(d.Model); isOff {
+			if off, isOff := provider.SwitchedOff(d.Model); isOff && nameTold(r, d.Model) {
 				fail(404, switchedOff(off, d.Model))
 				return
 			}
@@ -829,6 +829,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		side := s.beginSide(r, start, call.Model, p.ID, grp)
 		side.masked(noteMasked(r, "image", hits, d.Prompt, side.id(), p.ID, call.Model))
+		noteRulesAlone(r, hits)
 		call.Provider, call.To = p.ID, provider.Chat
 		ctx, cancel := drawWithin(withSide(r.Context(), side), drawTimeout())
 		defer cancel()
@@ -894,7 +895,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		data := make([]map[string]any, 0, len(out.Images))
 		for _, im := range out.Images {
 			if im.URL != "" && inline(d.Want) {
-				if b, mt, err := FetchImage(p.Via(r.Context()), vendorClient(p), im.URL); err == nil {
+				if b, mt, err := FetchImage(p.Via(provider.WithModel(r.Context(), p.ID, model)), vendorClient(p), im.URL); err == nil {
 					im = picture{Mime: mt, Data: b}
 				} else if s.debug {
 					log.Printf("images: %s's image at %s is answered by its URL: %v", p.ID, im.URL, err)
@@ -1600,6 +1601,9 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, http.StatusForbidden, err
+		}
 	}
 	if sign {
 		if err := p.Sign(ctx, req, provider.Chat, body); err != nil {
@@ -2427,7 +2431,7 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 				out.Input += ev.Usage.Input + ev.Usage.CacheRead
 				out.Output += ev.Usage.Output
 			case KError:
-				failed = p.Name + ": " + ev.Text
+				failed = nameOnce(p, ev.Text)
 			}
 		}
 		out.Text = strings.TrimSpace(out.Text)

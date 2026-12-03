@@ -56,7 +56,7 @@ line; agents connected to magpie lose it when it quits.
   paste.
 - **Providers with one field.** Pick a preset (Anthropic, OpenAI, Gemini,
   Amazon Bedrock and its Mantle endpoint, DeepSeek, Kimi, GLM, MiniMax, StepFun, LongCat, Qwen, Baidu Qianfan, Tencent Cloud Token Plan,
-  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Together,
+  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Synthetic, Together,
   Fireworks, Fireworks Nexus, SiliconFlow, NVIDIA NIM, ModelScope, AiHubMix, PipeLLM, 302.AI, Ollama, LM Studio…),
   paste a key, done. Custom vendors need a name and a base URL. magpie never
   reads keys from your shell environment.
@@ -78,7 +78,8 @@ line; agents connected to magpie lose it when it quits.
   that agent's picker (Codex's `/model` included, its ChatGPT models too) or
   put it back; other agents still use it, and a new model is shown. Its
   "Only models I pick" switch turns the list around: the models ticked
-  when it is switched on stay, and a model added later, of any provider,
+  when it is switched on stay (every one shown, so it hides none until
+  some are unticked or the agent is narrowed to a few providers), and a model added later, of any provider,
   stays out of that agent's picker and its config until it is ticked
   (`magpie visible <agent> --only-picked`, back with `--show-new`). With
   "Add models I pick in a provider" on beside it, a model ticked in a
@@ -112,6 +113,7 @@ line; agents connected to magpie lose it when it quits.
 | OmO (omo-ai) | `~/.omo/agent/settings.json` (+ `models.json`; `$OMO_CODING_AGENT_DIR`, `$SENPI_CODING_AGENT_DIR`) | model |
 | Prime Agent  | `~/.prime/agent/settings.json` (+ `models.json`; `$PRIME_AGENT_CODING_AGENT_DIR`) | model, thinking (Pi's fields; its key `magpie-prime-agent` names it, since its requests carry no User-Agent; the global settings alone, `allowedModels` and `subagentDefaultModel` left as they are) |
 | mu           | `~/.mu/agent/settings.json` (+ `models.json`; `$MU_AGENT_DIR`, `$KYRN_AGENT_DIR`, `$MU_CODING_AGENT_DIR`, `$KYRN_CODING_AGENT_DIR`, or `~/.kyrn/agent` while there is no `~/.mu`) | model, thinking (Pi's fields; its key `magpie-mu` names it, since its requests say `pi/<version>`; the desktop app uses the same folder; its judge in `~/.mu/mu.json` left alone) |
+| Feynman      | `~/.feynman/agent/settings.json` (+ `models.json`; `$FEYNMAN_HOME/.feynman/agent`) | model, thinking (Pi's fields; its key `magpie-feynman` names it, since its requests say `pi/<version>`; `FEYNMAN_MODEL` or `--model` still overrides it for that run; its memory and sessions left alone) |
 | Goose        | `~/.config/goose/config.yaml`     | model           |
 | Cursor CLI   | `~/.cursor/cli-config.json`       | model           |
 | Zed          | `~/.config/zed/settings.json` (`$XDG_CONFIG_HOME` on Linux, `%APPDATA%\Zed` on Windows) | model (a `magpie` OpenAI-compatible provider; its catalog in Zed's picker) |
@@ -133,7 +135,7 @@ line; agents connected to magpie lose it when it quits.
 | Hermes Agent | `~/.hermes/config.yaml` (`%LOCALAPPDATA%\hermes` on Windows; `$HERMES_HOME`), and each profile's under `profiles/` | model |
 | Mister Morph | `~/.morph/config.yaml` (`$MISTER_MORPH_CONFIG`) | model, effort (`llm` on the gateway as `openai_response_compatible`, the Responses API; what it had comes back when you switch away) |
 | Kimi Code    | `~/.kimi/config.toml` (`$KIMI_SHARE_DIR`) | model (a `magpie` provider; magpie's models in Kimi's /model) |
-| Qwen Code    | `~/.qwen/settings.json` (`$QWEN_HOME`) | model (1.x, told by the installed CLI's version, or by the file's `providers` when it can't be learned: a `providers.magpie` member at the gateway with the catalog as its `models[]`, the pick's bare wire id as its `model`, the key naming qwen as its `apiKey`, and `model.name` `magpie/<wire id>`; 0.x: `modelProviders.openai` entries on a `MAGPIE_QWEN_API_KEY` env var in the settings' `env`, bare wire ids. Both: `security.auth.selectedType` openai while wired. A 0.x wiring of magpie's own in a file a 1.x qwen reads is rewired on the next sync. 1.x has no compact share setting) |
+| Qwen Code    | `~/.qwen/settings.json` (`$QWEN_HOME`) | model (1.x, told by the installed CLI's version, or by the file's `providers` when it can't be learned: a `providers.magpie` member at the gateway with the catalog as its `models[]`, the pick's bare wire id as its `model`, the key naming qwen as its `apiKey`, and `model.name` `magpie/<wire id>`; 0.x: `modelProviders.openai` entries on a `MAGPIE_QWEN_API_KEY` env var in the settings' `env`, bare wire ids. Both: `security.auth.selectedType` openai while wired. A 0.x wiring of magpie's own in a file a 1.x qwen reads is rewired on the next sync. 1.x has no compact share setting. Each model says what it takes: 1.x's `capabilities.vision` and `capabilities.thinking` (`modes`, and the levels of low to max it has), 0.x's `generationConfig.modalities` (image, and the pdf, audio and video its source lists); one the user wrote there by hand stays) |
 | Muse Code    | `~/.config/muse/settings.json` (`$XDG_CONFIG_HOME`) | model (endpoint_transport to the gateway, auth none; magpie's models in Muse's list) |
 | Empryo       | `~/.empryo/config.json` | defaultModel (a `magpie` provider at the gateway in `providers`) |
 | nanobot      | `~/.nanobot/config.json` | model (`agents.defaults`: provider `magpie`, model `magpie/<id>` and its context window; a `magpie` provider at the gateway in `providers`. A `modelPreset` that would go over it is stashed and put back on off. Its gateway and WebUI take a change at their next reply) |
@@ -168,6 +170,7 @@ line; agents connected to magpie lose it when it quits.
 | Obsidian     | Copilot for Obsidian 4+'s `.obsidian/plugins/copilot/data.json` in each vault `obsidian.json` lists (`~/Library/Application Support/obsidian`, `%APPDATA%\obsidian`, `$XDG_CONFIG_HOME/obsidian`, Flatpak, Snap) | provider (a keyless `magpie` provider at `/agent/obsidian/v1`, magpie's models in Copilot's chat picker and the default; the user's settings kept; reload Copilot or restart Obsidian) |
 | Tuanjie Cowork | `~/.codely/settings.json` | model (a `magpie` entry in `customModelProviders`, the gateway's `/v1` with Cowork's own key, and a `magpie` entry in `customModels` on `wireApi` `chat`; the user's providers and models kept; pick "<model> (magpie)" in Cowork's model menu once, restarting Cowork if it isn't listed yet) |
 | NewMax       | `newmax.db` (SQLite, the row `app` of its `settings` table) in `$NEWMAX_USER_DATA_DIR`, else `~/.newmax` (every OS) | provider (a `magpie-gateway` entry in its `providers` and `providerOrder`, magpie's models in its model picker; the rest of the row kept byte for byte; refused while NewMax runs, as it writes its settings back whenever one changes) |
+| PopAgent     | the data `providerSettings.document` in its defaults domain `ai.popagent.app` (macOS; the account's own, whatever HOME says) | provider (a custom provider with a fixed id, keyless at `<gateway>/agent/popagent/v1`, magpie's models in its model picker; the rest of the document kept byte for byte; refused while PopAgent runs, as it writes its providers back whenever one changes in it) |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models in its `config_json`; the user's name, on/off and other settings of the row kept; a running PI-Desktop lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
 | T3 Code      | `~/.t3/userdata/settings.json` (`$T3CODE_HOME/userdata`) | provider (a `magpie` provider instance on Claude Code, magpie's models as its custom models; a `magpie-codex` instance on Codex, whose `launchArgs` are Codex's own `-c` overrides to magpie and a `magpie-codex-models.json` catalog beside the settings. The harness is picked in T3's model picker) |
@@ -196,7 +199,7 @@ The optional real CLI verification test is run with `MAGPIE_TEST_STEPCODE_BIN=/p
 
 #### MothX
 
-MothX (oschina/mothx, formerly vibecoding) is configured via [`mothx.go`](../internal/agent/mothx.go). Magpie writes its provider `magpie` into `providers` in MothX's global `settings.json` (`$MOTHX_DIR`, else `%APPDATA%\mothx` on Windows, else `~/.mothx`) and sets `defaultProvider`, `defaultModel` and `defaultThinkingLevel`. The provider uses `openai-chat` with `thinkingFormat: "openai"`, so a thinking level goes out as `reasoning_effort` for every model; without it MothX guesses Qwen's or DeepSeek's thinking fields from a model id. What the user adds to magpie's block (headers, a `thinkingFormat` of their own) stays. The key `magpie-mothx` names it, and so does its User-Agent (`Vibecoding Client/<version>`). A project's `.mothx/settings.json` overlays the global one and is left alone. MothX reads its settings at start-up, so restart open `mothx` sessions after a change. Disconnect puts `settings.json` back byte for byte when nothing else changed in it; when MothX or the user changed it meanwhile (its `/model` and `/statusline … global` write the whole file), Disconnect takes out only magpie's provider, its pick and a `providers` object it left empty.
+MothX (oschina/mothx, formerly vibecoding) is configured via [`mothx.go`](../internal/agent/mothx.go). Magpie writes its provider `magpie` into `providers` in MothX's global `settings.json` (`$MOTHX_DIR`, else `%APPDATA%\mothx` on Windows, else `~/.mothx`) and sets `defaultProvider`, `defaultModel` and `defaultThinkingLevel`. The provider uses `openai-chat` with `thinkingFormat: "openai"`, so a thinking level goes out as `reasoning_effort` for every model; without it MothX guesses Qwen's or DeepSeek's thinking fields from a model id. What the user adds to magpie's block (headers, a `thinkingFormat` or an `api` of their own) stays; an `api` stays when the gateway serves it at `/v1` (`openai-chat`, `openai-responses`). The key `magpie-mothx` names it, and so does its User-Agent (`Vibecoding Client/<version>`). A project's `.mothx/settings.json` overlays the global one and is left alone. MothX reads its settings at start-up, so restart open `mothx` sessions after a change. Disconnect puts `settings.json` back byte for byte when nothing else changed in it; when MothX or the user changed it meanwhile (its `/model` and `/statusline … global` write the whole file), Disconnect takes out only magpie's provider, its pick and a `providers` object it left empty.
 
 #### PenguinHarness
 
@@ -441,8 +444,9 @@ keeps magpie's search; Settings › Models › Web search set to magpie's
 search for models that search by themselves wins over it.
 
 `magpie usage` (and `--csv`) takes `today`, `7d`, `30d` or `all`, each from a
-local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`)
-or `--days 1.5`; the CSV then holds that window's calls only (#2075).
+local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`,
+or days as `1d` and `1.5 days`) or `--days 1.5`; the CSV then holds that
+window's calls only (#2075).
 
 `magpie usage` also lists **upstream provider keys** to help check upstream bills.
 Each request records the fingerprint and saved name of the key that actually
@@ -720,6 +724,7 @@ magpie gateway-key limit <id> list     # each limit, used, left and reset
 magpie gateway-key limit <id> 10d --tokens 5m   # every 10 days, from now
 magpie gateway-key limit <id> total --cost 300  # $300 in total, until reset
 magpie gateway-key limit <id> account --account codex/me@example.com --window 5h --tokens 2m   # with that account's 5 hours
+magpie gateway-key limit <id> account --account codex/me@example.com --window Weekly --stop-at 80   # stops once that week is 80% used
 magpie gateway-key limit <id> 5h --tokens 200k  # every 5 hours, from now
 magpie gateway-key limit <id> add week --cost 20   # one more limit; all must pass
 magpie gateway-key limit <id> add month --cost 20 --model openai/*   # a limit of only OpenAI's models
@@ -1653,8 +1658,9 @@ entry is an ordinary keyed one, and its `ctx` has no `getAuth`.
 A plugin can also be gateway middleware: `onRequest(body, ctx)` sees each
 request an agent sends before it is routed, `onProvider(body, ctx)` the
 body each provider it is tried on is sent (`ctx.provider` has its `id`,
-`name`, `account` and `model`; each try starts from what `onRequest`
-left), `onAccount(account, ctx)` each subscription account a try is
+`name`, `account`, `model` and `origin`, the `scheme://host[:port]` it is
+sent to, absent for a plugin's provider or one whose protocols go to
+different hosts; each try starts from what `onRequest` left), `onAccount(account, ctx)` each subscription account a try is
 about to go to (`account.ref` is an anonymous id, stable per install and
 per middleware; `{skip: true}` passes the account over for that request),
 `onEvent(event, ctx)` each
@@ -2010,6 +2016,51 @@ at start-up. A session already running therefore keeps the window it began with,
 while the gateway's own `/models` and every request from then on are right at
 once.
 
+#### Context window and compaction in a routing group
+
+A routing group's **Context** is the window its client is told for the
+group. Its members' windows still decide whether each member can take a
+request. For a group, those values are resolved in this order:
+
+1. The group's `context=`, when it is set: a size such as `200k`, or
+   `smallest`, the smallest known member window, worked out again as
+   members change.
+2. With no `context=`, the group is told its largest known member window.
+3. A member's effective window is its own `magpie model context`,
+   then its provider's `"*"` window, then the provider's list, then
+   models.dev.
+4. A window set for one agent with `magpie model window` is applied last
+   and wins for that agent, including for a `group/<id>` entry.
+
+For example, this tells clients that `group/work` holds 200K tokens:
+
+```sh
+magpie group set work context=200k
+```
+
+The group window changes the advertised entry, not what an upstream model
+can take. A request that no longer fits the member routing would choose is
+still moved to another member that can hold it when one is available. A
+group set to its largest member can therefore use a long member for a long
+conversation, while `context=smallest` asks the client to stay within every
+member's window.
+
+**Compact at** is separate. `compact=` tells Codex and Claude Code where
+they compact on the group. It comes before the smallest Compact at set on
+its members or their providers, and either of those comes before Long
+conversations. It does not change the group's advertised Context and is
+not an OpenCode compaction setting.
+
+OpenCode uses the effective group window from its magpie provider entry.
+For a group set to `context=200k`, OpenCode receives
+`limit.context: 200000` and applies its own automatic-compaction policy to
+that window.
+
+Choose `group/work` in the OpenCode row for a file magpie writes, or in
+the OpenCode configuration or plugin that selects its model. OpenCode
+reads a changed limit when it next starts. A lower Context is the
+supported way to make OpenCode compact earlier for a cost budget.
+
 #### All of a model at once: `magpie model spec`
 
 `magpie model spec` sets a model's window, reply limit, vision and reasoning
@@ -2213,7 +2264,7 @@ relay's `/v1/usage`, its card shows those windows and routing weighs it by
 them as it does a subscription, resting it till the window renews once the
 relay says `api key 7天限额已用完` — or till its windows are next read short
 of full, its limit raised or its usage reset. A key bought as a plan — Kimi Code, GLM Coding Plan
-or Z.ai, MiniMax Coding Plan, OpenCode Go, Command Code, Ollama Cloud — is weighed by its
+or Z.ai, MiniMax Coding Plan, OpenCode Go, Command Code, Ollama Cloud, Synthetic — is weighed by its
 plan's windows the same way. With one key or account, the Routing page still
 shows what it has left. `stays=` is how long a conversation
 stays with the key or account that answered it: `auto` (the default, while
@@ -2222,6 +2273,11 @@ the vendor's cache of it is worth keeping), `session`, `turn`, `off` or
 its errors go to the agent).
 `models=` replaces the whole list, in order; a bare model id works when only
 one provider serves it.
+
+`context=` sets the window the group advertises and `compact=` sets where
+Codex and Claude Code compact on it. [Context window and compaction in a
+routing group](#context-window-and-compaction-in-a-routing-group) gives
+the precedence, mixed-window behavior and the OpenCode effect.
 
 `listed=no` (the group editor's **Model lists: The group alone**) keeps the
 models a group names, and those its patterns match, out of `magpie models`,
@@ -2633,9 +2689,16 @@ and switch it, as Claude Code's does. With the setting off they offer the
 switch too, naming no account: picking one asks to turn the setting on
 first. magpie renews the account with
 Google first and keeps a copy of what agy had in `agy-keyring-backup.json`
-in magpie's folder. Quit agy and the Antigravity app first: one still
-running keeps the account it started on and writes it back over the
-switch, so magpie refuses, naming what is running, and changes nothing.
+in magpie's folder. agy and the Antigravity app keep the account they
+started on and write it back over a switch, so none is made while one
+runs or a turn is under way. A pick in the window is kept instead
+(jimlee0824v2 on X): with only the Antigravity app open, idle for two
+minutes, magpie quits it, switches agy and opens it again; otherwise a
+line says what it waits for, and magpie makes the switch once that has
+quit or finished, quitting and reopening the app then if it is still
+open and idle. A turn is never cut short, and an app still asking
+something in its window after the quit is left open. `magpie accounts
+switch` refuses as before, naming what is running, and changes nothing.
 agy started with a Gemini API key or Vertex AI in its environment isn't
 switched. The warm-up sends nothing on these accounts.
 
@@ -2669,6 +2732,18 @@ already open keeps its account until it is started again. The tray panel
 has it too: set a key under Settings › General › Quick panel shortcut, press
 it from any app, open Claude Code's (or Codex's) row and click its
 *account* line.
+
+**Switching WorkBuddy's own sign-in.** magpie keeps a copy of each
+account the WorkBuddy (or WorkBuddy AI) app has been signed in to on this
+computer, as the app wrote it, and sends no request for any of them. Sign
+in to another account in the app itself; magpie keeps that one too. The
+row of a WorkBuddy not connected on Agents then shows the account it is
+signed in to, and its *Switch accounts only* menu signs the app in to
+another of them, which the app picks up while it runs. *Forget an
+account…* drops one that isn't signed in now. From a terminal:
+`magpie accounts signin workbuddy` lists them, and `switch <name>` or
+`forget <name>` after it does the same. An account whose sign-in has
+lapsed says *Sign-in required*: sign in to it in the app again.
 
 **How often an allowance is read.** Routing uses what was read last and
 never waits for a reading, except the first one after magpie starts (3
@@ -2882,7 +2957,9 @@ vendor's or your own), not a subscription, a sign-in or a plugin's
 account. A path with a `.` or `..` segment (encoded too), a backslash, a
 leading or encoded slash, or a scheme is refused. It takes the gateway key
 every route does, and a key held to models, accounts or a spend limit is
-refused it. With Settings › Privacy masking on, a JSON body is masked and
+refused it. A provider set to Select none is refused its chat models here
+too, while Ark's media paths below still reach it. With Settings › Privacy
+masking on, a JSON body is masked and
 put back in the answer, and a body that isn't JSON is refused. Each
 request is a Requests row and a usage record, with tokens when the
 answer reports them. Ark's short paths (`images/generations`,
@@ -2947,7 +3024,15 @@ models are named `provider/model`.
   the answer is audio, so a masked value is read aloud as its
   placeholder.
 - Every reply names who answered in `X-Magpie-Provider` (the provider)
-  and `X-Magpie-Model` (`provider/model`), and so does the usage log.
+  and `X-Magpie-Model` (`provider/model`), and so does the usage log. A
+  caller with a gateway key, or from another computer, isn't told: its
+  replies carry neither, nor a vendor's names for your organization or
+  account (`Openai-Organization`, `Anthropic-Organization-Id`). Its
+  `/v1/models` gives each model in the fields clients read alone (`id`,
+  `object`, `created`, `owned_by`, `display_name`, the window, reply
+  limit, reasoning levels, modalities, tools and `pricing`), without
+  magpie's own (`magpie_label`, `magpie_via`, `native_endpoints`,
+  `service_tiers` and the rest).
 
 Anything with a base-URL setting can use it:
 
@@ -3238,11 +3323,17 @@ read-only key is refused 403 `gateway_key_read_only` and a held key 403
 `gateway_key_held`.
 
 An app of your own can read the Usage page's numbers too.
-`GET /v1/magpie/usage?period=<today|week|month|all>` is the page's summary,
+`GET /v1/magpie/usage?period=<today|7d|30d|all>` is the gateway summary,
 the same JSON as the window's `/api/usage` (`path` is left out for another
 machine), with every session in `sessions` where the window's lists the
-top 100 by tokens; `sessionCount` is how many there are. `GET /v1/magpie/usage/requests` is its requests a page at a time
-(`offset`, `limit` up to 500), with the same filters as the Requests log:
+top 100 by tokens; `sessionCount` is how many there are. It counts calls
+that went through magpie alone, not the agents' own calls read from their
+session files. The complete request ledger is `GET
+/v1/magpie/usage/requests`. With `period=<period>&limit=1`, its `total`,
+`by.agent`, `through` and `direct` still cover every matching request,
+including the session-file calls, while `rows` holds one row. Without
+`limit=1`, the same route returns the rows a page at a time (`offset`,
+`limit` up to 500), with the same filters as the Requests log:
 `period`, `day`, `agent`, `provider`, `model`, `account`, `callerKey`,
 `purpose`, `failed`, `retried`, `q`, `via`, `computer`. `callerKey=none`
 keeps the calls no gateway key made, and `by.callerKey` splits the page's
@@ -3714,8 +3805,20 @@ download address fails, usemagpie.ai's feed points each file at
 older magpie can update too.
 
 Mac releases are signed and notarised; the Windows and Linux builds are not
-signed yet (Windows SmartScreen may ask before the first run). Every build
-keeps itself current: the app
+signed yet (Windows SmartScreen may ask before the first run).
+
+On the Mac an MCP server, agent or tool that magpie starts and that drives
+another app through Apple Events (AppleScript, JXA, appscript) asks under
+magpie's name: macOS shows "magpie wants access to control …" the first
+time, and Privacy & Security › Automation keeps the answer. The app is
+signed with the `com.apple.security.automation.apple-events` entitlement
+([`build/darwin/magpie.entitlements`](../build/darwin/magpie.entitlements))
+and says why in `NSAppleEventsUsageDescription`. Releases up to v0.1.5371 had
+neither, and macOS refused every such event with -1743 without asking. An
+answer of Don't Allow stays until it is turned on there, or until
+`tccutil reset AppleEvents com.yetone.magpie` makes macOS ask again.
+
+Every build keeps itself current: the app
 downloads a new version in the background and installs it when you restart
 (*Restart to Update* in the menu) or quit; `magpie update` does the same from
 a terminal. A restart first asks for a release newer than the one
@@ -3986,8 +4089,9 @@ as the plugins' Bun does, and a terminal opens in the container (`docker exec -i
 NAS panel's terminal; `magpie` is on its PATH), run as nonroot,
 with everything it keeps in a volume at `/config`: magpie's own files
 (`/config/magpie`), the sign-ins kept where their agent keeps them (HOME is
-`/config/home`, so `~/.codex`, `~/.claude`… are in it) and the cache with the
-Bun plugins run on (`/config/cache`, downloaded once). A volume made by an
+`/config/home`, so `~/.codex`, `~/.claude`… are in it), the Bun plugins run
+on (`/config/magpie/runtimes/bun`, downloaded once) and the cache
+(`/config/cache`). A volume made by an
 older image keeps working: magpie adds these folders to it on start, and only
 sign-ins made with that older image, which lived outside the volume, have to
 be made again.
@@ -4162,9 +4266,10 @@ through this gateway, never this machine's agents' session files
 model names) and the desktop's alerts and tray. Codex's and Claude Code's own
 settings (Codex subagents, long conversations, Codex thread titles and the
 rest) are on the Agents page, in the agent's opened row, so a gateway has
-none of them. `magpie web` is in it by itself when it finds
-no agents on its machine, as in the container, and with
-`magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
+none of them. `magpie web` is in it by itself in a container
+(`gateway.InContainer`), even when it finds a CLI there that a
+subscription's sign-in installed (Cursor's, Devin's), when it finds no
+agents on its machine, and with `magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
 On or Off for this machine (it wins over both); Off brings every page back.
 The app's own window is never in gateway mode.
 
@@ -4512,7 +4617,17 @@ magpie restore magpie.magpie-backup         # on the other machine
 magpie restore --no-agents b.magpie-backup  # providers, settings, profiles; agents left as they are
 magpie restore --no-library b.magpie-backup # the library here left as it is
 magpie backup --no-usage ~/b.magpie-backup  # no usage history in it
+magpie backup --no-skills --no-mcp ~/b.magpie-backup # the library without its skills and MCP servers
+magpie restore --no-mcp b.magpie-backup     # the MCP servers here left as they are
 ```
+
+`--no-skills` and `--no-mcp` leave the library's skills or MCP servers out
+of a backup, or out of a restore: the computer restoring keeps its own. A
+backup made so needs a magpie that knows it (v0.1.5446 or later); an older
+one says to update instead of reading it as every skill or server removed.
+Between a Mac or Linux and Windows a server's start written for the other
+system never replaces this computer's, and a path in the other computer's
+home is read in this one's when the file is there.
 
 A backup holds your providers (with their keys, unless `--no-keys`), the
 pictures picked for them, the settings, the profiles, every agent's model and
@@ -4937,6 +5052,8 @@ The gateway and usage:
 - `client-shapes.json` — the headers the gateway last let through for each
   client, for a test from the CLI
 - `gateway-sessions-hidden.json` — gateway sessions you deleted
+- `kept-calls/` — what the calls of sessions you deleted, or whose files
+  went, spent, numbers only, so Usage still counts them
 
 Kept for the window:
 
@@ -4950,12 +5067,15 @@ Kept for the window:
 - `start-menu-shortcut` — the Start menu shortcut was made (Windows)
 - `install-id`, `stats-sent` — the [user count](#counting-users)'s
   random id and the last day it went
+- `runtimes/bun/` — on an installed Linux, the Bun plugins run on, kept
+  out of the cache a cleaner empties (#8376); elsewhere it is in the cache
 
 In `~/.cache/magpie`:
 
 - `bun/<version>/magpie-bun` — the Bun plugins run on, named
   so that a proxy app's PROCESS-NAME rule can match it (`magpie-bun.exe` on
-  Windows)
+  Windows); on an installed Linux it is in `~/.config/magpie/runtimes/bun`
+  and moved there from here once
 - `models.json` — models.dev catalog (OpenCode's cache at
   `~/.cache/opencode/models.json` is used when present)
 - `models/<provider>.json` — model lists fetched from vendors

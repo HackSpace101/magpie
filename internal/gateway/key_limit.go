@@ -180,7 +180,8 @@ func protoOfPath(path string) provider.Protocol {
 // "mcp" is the MCP servers and tools a key may use, when its owner chose
 // some. "full" says the caller may use all of this magpie (fullCaller).
 func (s *Server) keyLimit(w http.ResponseWriter, r *http.Request) {
-	who := access.Caller(r.Context())
+	// the key's own hold, not its agent's choice of account (#8635)
+	who := access.Caller(r.Context()).BeforeAgent()
 	out := map[string]any{"limited": false, "key": who.KeyName}
 	if fullCaller(r, who) {
 		out["full"] = true
@@ -231,6 +232,14 @@ func (s *Server) keyLimit(w http.ResponseWriter, r *http.Request) {
 	if who.KeyID != "" && who.Issuer != nil && who.Issuer.MaxConcurrency > 0 {
 		out["issuerMaxConcurrency"] = who.Issuer.MaxConcurrency
 	}
+	// "maxSessions", how many of its conversations may be active at once
+	// (session_cap.go), and its issuer's
+	if who.KeyID != "" && who.MaxSessions > 0 {
+		out["maxSessions"] = who.MaxSessions
+	}
+	if who.KeyID != "" && who.Issuer != nil && who.Issuer.MaxSessions > 0 {
+		out["issuerMaxSessions"] = who.Issuer.MaxSessions
+	}
 	if who.KeyID == "" || len(who.Limits()) == 0 {
 		writeJSON(w, 200, out)
 		return
@@ -243,8 +252,8 @@ func (s *Server) keyLimit(w http.ResponseWriter, r *http.Request) {
 // fullCaller: the caller may use all of this magpie, as its owner does:
 // this computer with no key, or a key held to no budget, model, account
 // or MCP server, neither read-only nor the Magpie Browser extension's,
-// not issued under another, never expiring and with no cap on requests at
-// once, while magpie is shared. Another magpie adding this one as its
+// not issued under another, never expiring and with no cap on requests or
+// conversations at once, while magpie is shared. Another magpie adding this one as its
 // Remote magpie with such a key takes its MCP servers, skills and prompts
 // too (library.AddedRemote; starballl on X: a hub's, set up once there);
 // a key held to anything was made to give someone a part, and is not.
@@ -253,5 +262,5 @@ func fullCaller(r *http.Request, who access.Identity) bool {
 		return local(r)
 	}
 	return (local(r) || sharedWith(r)) && !heldKey(who) && len(who.MCP) == 0 && !who.ReadOnly && !who.Browser &&
-		who.Issuer == nil && who.Expires.IsZero() && who.MaxConcurrency == 0
+		who.Issuer == nil && who.Expires.IsZero() && who.MaxConcurrency == 0 && who.MaxSessions == 0
 }

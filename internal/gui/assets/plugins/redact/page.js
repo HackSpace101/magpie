@@ -167,6 +167,10 @@ function drawMaskCard() {
   stat(t("Different values"), sum.distinct);
   stat(t("Requests"), sum.requests);
   if (sum.blocked) stat(t("Held back"), sum.blocked, "held");
+  if (sum.putBack || sum.notPutBack) {
+    stat(t("Put back"), sum.putBack);
+    stat(t("Not put back"), sum.notPutBack, sum.notPutBack ? "held" : "");
+  }
   nums.append(stats);
   const days = el("div", "msk-days");
   nums.append(days);
@@ -228,6 +232,12 @@ function maskChecked(sum) {
     const says = [];
     if (c.looked) says.push(t("{n} checked", { n: fmtN(c.looked) }), c.masked ? t("{n} masked", { n: fmtN(c.masked) }) : t("none to mask"));
     if (c.whole) says.push(t("{n} sent as written", { n: fmtN(c.whole) }));
+    // turns the local model hadn't read in time: the rules masked them
+    // alone, which only the log said (plugins#1749)
+    if (c.rules) {
+      says.push(t("{n} by the rules alone", { n: fmtN(c.rules) }));
+      b.title = t("The local model hadn't read these when their wait ran out, so the rules masked them alone");
+    }
     const tx = el("span", "tx");
     tx.append(el("span", "nm", who.name), el("span", "ct", says.join(" · ")));
     b.append(icon(who.icon || "generic"), tx);
@@ -806,6 +816,9 @@ function drawMaskOne() {
   back.type = "button";
   back.append(svg("m9.5 3.5-4.5 4.5 4.5 4.5", 12, 1.7), el("span", "", t("Masking")));
   back.onclick = maskOneClose;
+  // the mouse's Back takes it, and Forward opens it again (backforward.js)
+  back.dataset.back = "";
+  back.forward = () => () => maskOneOpen(o.key, o.r);
   bar.append(back);
   if (r) bar.append(el("span", "msk-crumb", "/"), el("span", "msk-when", maskDayName(r.t) + " " + new Date(r.t).toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
   bar.append(el("span", "grow"));
@@ -1043,7 +1056,7 @@ function maskContent(r, o, info) {
       const b = el("button", "msk-foldb");
       b.type = "button";
       b.setAttribute("aria-expanded", String(o.open.has(i)));
-      b.append(svg(CHEV_R, 10, 1.8), el("span", "", t(it.fold.length === 1 ? "1 part unchanged" : "{n} parts unchanged", { n: fmtN(it.fold.length) })), el("span", "msk-size", fmtBytes(size)));
+      b.append(el("span", "", t(it.fold.length === 1 ? "1 part unchanged" : "{n} parts unchanged", { n: fmtN(it.fold.length) })), svg(CHEV_R, 10, 1.8), el("span", "msk-size", fmtBytes(size)));
       b.onclick = () => { if (o.open.has(i)) o.open.delete(i); else o.open.add(i); drawMaskOne(); };
       f.append(b);
       if (o.open.has(i)) {

@@ -27,7 +27,7 @@
   const busy = new Map(); // package → "add" | "remove" | "upgrade" | "off"
   let editing = null;    // { pkg, text, error }: a middleware's options being edited in its row
   let asking = null;     // { pkg, op }: a remove or switch-off waiting on the user's yes
-  let checking = false;  // Check for updates: npm being asked now
+  let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
   let shown = "";
 
@@ -65,6 +65,10 @@
   };
   const lang = () => (document.documentElement.lang || "en").slice(0, 2);
   const summary = (l) => l.summary?.[lang()] || l.summary?.en || l.npm?.description || "";
+  // a listing's summary in the GUI's language when it has none in it
+  // (aboutIn, plugins/library/abouts.js); a folder's or a git plugin's
+  // words may be the user's own, and stay as they are
+  const sumIn = (p, l) => (l.summary?.[lang()] || !l.github && (isPath(l.package) || isGit(l.package)) ? p : window.aboutIn?.(p, l.name, summary(l)) || p);
   const count = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n || 0);
   // a repository tagged magpie-plugin is installed by whichever spec
   // names it (github:owner/repo, its page's or a git URL), never by its
@@ -404,38 +408,28 @@
   // for each installed plugin's newest version. Each row then says so (an
   // update, up to date, or why it couldn't be checked), and its Update, or
   // Update all, installs it as before. Nothing is installed by the check.
-  async function checkUpdates() {
+  // With a spec, that plugin alone (its page's Check, pluginupdates.js).
+  async function checkUpdates(spec) {
     if (checking || busy.size) return;
-    checking = true;
+    checking = spec || true;
     draw();
     try {
-      const r = await api("plugins/check", {});
+      const r = await api("plugins/check", { spec });
       mine = r.state || mine;
-      const by = {};
+      // one plugin's Check adds to what the last check of them all said
+      const by = spec ? { ...checked?.by } : {};
       for (const c of r.plugins || []) {
-        by[c.spec] = c;
+        by[c.spec] = { ...c, at: r.at };
         // npm's answer now is the one the rows read, and a git one's
         // repository's
         if (c.latest) npm[c.package] = { ...(npm[c.package] || {}), version: c.latest };
         if (c.head) heads[c.spec] = c.head;
       }
-      checked = { at: r.at, by };
+      checked = { at: spec ? checked?.at : r.at, by };
       merge();
-      const asked = (r.plugins || []).filter((c) => c.status === "update" || c.status === "current" || c.status === "unknown");
-      const ups = asked.filter((c) => c.status === "update" && !c.off).length;
-      const unknown = asked.filter((c) => c.status === "unknown");
-      if (asked.length && unknown.length === asked.length) {
-        status(t("Couldn't check for updates: {error}", { error: whyText(unknown[0]) }), "err", 8000);
-      } else {
-        // with some not checked, "every plugin" isn't known to be up to
-        // date: only the ones checked are (#1942)
-        let msg = ups ? (ups === 1 ? t("1 plugin has an update") : t("{n} plugins have updates", { n: ups }))
-          : unknown.length ? t("No updates for the plugins checked") : t("Every plugin is up to date");
-        if (unknown.length) {
-          msg += " · " + t("{n} couldn't be checked: {error}", { n: unknown.length, error: whyText(unknown[0]) });
-          status(msg, "warn", 8000);
-        } else status(msg, "ok");
-      }
+      // what it found, said once (pluginupdates.js)
+      await import("./pluginupdates.js");
+      pmChecked(r.plugins || [], whyText, spec && shownName(entryOf(name(spec)) || { spec }));
     } catch (e) {
       status(t("Couldn't check for updates: {error}", { error: e.message }), "err", 8000);
     }
@@ -464,7 +458,7 @@
     return time ? t("GitHub allows 60 requests an hour without a token, used up until {time}. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.", { time })
       : t("GitHub allows 60 requests an hour without a token, used up for now. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.");
   }
-  const checkedAt = () => checked ? new Date(checked.at).toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit" }) : "";
+  const checkedAt = (at = checked?.at) => at ? new Date(at).toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit" }) : "";
 
   // the built-ins with accounts this plugin could run in their place
   const movableOf = (pkg) => (mine?.movable || []).filter((c) => c.package === pkg);
@@ -553,8 +547,9 @@
     b.disabled = busy.size > 0 || checking;
     if (npm) {
       b.title = t("Update to {v}", { v: "v" + e.latest });
-      // the community's would come by itself: Update brings it now
-      if (pkg.startsWith("@magpie-community/") && !/@(?!latest$)[^@/]+$/.test(e.spec.slice(pkg.length))) b.title += "\n" + t("magpie updates it by itself within the hour; Update does it now");
+      // one magpie updates by itself would come within the hour: Update
+      // brings it now
+      if (e.auto) b.title += "\n" + t("magpie updates it by itself within the hour; Update does it now");
     } else b.title = t("Fetches it from {repo} again", { repo: e.spec }) + "\n" + t("{have} installed, {repo} is at {head}", { have: e.commit, repo: e.spec, head: e.head });
     b.onclick = (ev) => {
       ev.stopPropagation();
@@ -667,7 +662,7 @@
     if (l.github) c.classList.add("gh");
     const go = actionFor(l.package, l.name, l);
     top.append(logo(l.icon || l.npm?.icon, false, kindOf(l)), who, go);
-    const sum = el("p", "pm-sum", summary(l));
+    const sum = sumIn(el("p", "pm-sum", summary(l)), l);
     const meta = el("div", "pm-meta");
     meta.append(kindChip(kindOf(l), l.kind === "hooks" && "Request hook"));
     if (l.own) {
@@ -839,7 +834,7 @@
     more.type = "button";
     more.onclick = (ev) => { ev.stopPropagation(); detail(l); };
     acts.append(actionFor(l.package, l.name, l), more);
-    box.append(el("div", "pm-eyebrow", t("Today's pick")), top, el("p", "pm-hsum", summary(l)), stats, acts);
+    box.append(el("div", "pm-eyebrow", t("Today's pick")), top, sumIn(el("p", "pm-hsum", summary(l)), l), stats, acts);
     return box;
   }
   function rankList(title, note, list, line) {
@@ -1010,6 +1005,7 @@
   // place: the field is never taken out of the page, or a key an IME
   // commits while it is out lands twice (#1055)
   const headBox = el("div", "lib-head pm-head");
+  headRoom.observe(headBox);
   const find = el("label", "pm-find");
   const q = el("input");
   q.type = "search";
@@ -1030,9 +1026,12 @@
   q.onkeydown = (ev) => { ev.stopPropagation(); if (ev.key === "Escape" && q.value) { q.value = ""; q.oninput(); } };
   find.append(glyph(SEARCH, 13, 1.6), q);
 
+  // the page's tabs, [id, name]; the phone's More lists them before the
+  // page is drawn (phonetabs.js)
+  window.pmTabs = () => [["builtin", t("Built-in")], ["discover", t("Discover")], ["installed", t("Installed")]];
   function head() {
     const n = mine?.plugins?.length || 0;
-    const tabs = segs([["builtin", t("Built-in")], ["discover", t("Discover")], ["installed", t("Installed") + (n ? " · " + n : "")]], tab, (id) => {
+    const tabs = segs(pmTabs().map(([id, name]) => [id, id === "installed" && n ? name + " · " + n : name]), tab, (id) => {
       tab = id;
       try { localStorage.setItem("magpie.pluginTab", id); } catch {}
       searchShown();
@@ -1217,8 +1216,13 @@
     vg?.now();
   }
 
-  // what a plugin is to the reader, and how one is written, under the list
+  // what a plugin is to the reader, and how one is written, under the list.
+  // Listings redraw around it, so the footer and its link stay the same nodes
+  // (#7140); a language change alone makes them again.
+  let discoverFooter = null, discoverFooterLang = "";
   function footer() {
+    const language = lang();
+    if (discoverFooter && discoverFooterLang === language) return discoverFooter;
     const box = el("div", "pm-foot");
     const trust = el("p", "pm-trust");
     trust.append(glyph(SHIELD, 12, 1.5), el("span", "", t("A plugin is someone else's code with your sign-in or your requests: install the ones you trust.")));
@@ -1229,6 +1233,8 @@
     how.append(el("span", "", t("Write a plugin")), glyph(OUTL, 11, 1.5));
     how.onclick = (ev) => { ev.preventDefault(); api("open", { url: how.href }).catch(() => {}); };
     box.append(trust, how);
+    discoverFooter = box;
+    discoverFooterLang = language;
     return box;
   }
 
@@ -1242,7 +1248,7 @@
     spec.autocomplete = "off";
     spec.setAttribute("aria-label", t("Plugin"));
     spec.onkeydown = (ev) => ev.stopPropagation();
-    const go = el("button", "text primary", t("Install"));
+    const go = el("button", "pm-act primary", t("Install"));
     go.type = "submit";
     go.disabled = busy.size > 0;
     if (busy.has("+")) { go.textContent = t("Installing…"); spec.disabled = true; }
@@ -1366,9 +1372,10 @@
     // npm has versions to ask for, and a git one's repository commits; a
     // folder has none
     if (es.some((e) => onNPM(e.spec) || isGit(e.spec))) {
-      const c = el("button", "text pm-check" + (checking ? " busy" : ""));
-      if (checking) c.append(el("span", "spin"));
-      c.append(el("span", "", checking ? t("Checking…") : t("Check for updates")));
+      const all = checking === true;
+      const c = el("button", "text pm-check" + (all ? " busy" : ""));
+      if (all) c.append(el("span", "spin"));
+      c.append(el("span", "", all ? t("Checking…") : t("Check for updates")));
       c.title = t("Ask npm now for each plugin's newest version") + (checked ? "\n" + t("Last checked {time}", { time: checkedAt() }) : "");
       c.disabled = checking || busy.size > 0;
       c.onclick = () => checkUpdates();
@@ -1422,7 +1429,7 @@
       nm.append(c);
     } else if ((ck?.status === "current" || ck?.status === "update") && e.version) {
       const c = el("span", "pm-chip soft", t("Up to date"));
-      c.title = (isGit(e.spec) ? t("{head} is the newest commit of {repo}", { head: e.head || ck.head || "", repo: e.spec }) : t("v{v} is the newest on npm", { v: e.version })) + "\n" + t("Last checked {time}", { time: checkedAt() });
+      c.title = (isGit(e.spec) ? t("{head} is the newest commit of {repo}", { head: e.head || ck.head || "", repo: e.spec }) : t("v{v} is the newest on npm", { v: e.version })) + "\n" + t("Last checked {time}", { time: checkedAt(ck.at) });
       nm.append(c);
     }
     // built-ins moved onto it, then its other providers if 2+ (#3902)
@@ -1516,7 +1523,7 @@
     if (updateButton(up, e)) val.append(up);
     const here = !e.off && !e.error && !subs.some((x) => x.signedIn) && cands[0];
     if (here && !ask) {
-      const mv = el("button", "text primary", b === "move" ? t("Moving…") : t("Move {name} here", { name: here.name }));
+      const mv = el("button", "pm-act primary", b === "move" ? t("Moving…") : t("Move {name} here", { name: here.name }));
       mv.title = t("Runs {name} on this plugin in place of the built-in, with the same accounts; nothing changes if one doesn't work through it", { name: here.name });
       mv.disabled = busy.size > 0;
       mv.onclick = () => move(here);
@@ -1534,7 +1541,7 @@
       // CN; #556): a blue Sign in read as the plugin signed out, so the
       // button names the one it signs in to and stays quiet
       const outs = subs.filter((x) => !x.signedIn), some = subs.some((x) => x.signedIn);
-      const s = el("button", "text" + (here || some ? "" : " primary"), !some ? t("Sign in") : outs.length > 1 ? t("Sign in to another…") : t("Sign in to {name}", { name: subName(outs[0]) }));
+      const s = el("button", here || some ? "text" : "pm-act primary", !some ? t("Sign in") : outs.length > 1 ? t("Sign in to another…") : t("Sign in to {name}", { name: subName(outs[0]) }));
       if (outs.length > 1) s.setAttribute("aria-haspopup", "menu");
       s.onclick = (ev) => { ev.stopPropagation(); signInTo(s, outs, ev); };
       val.append(s);
@@ -1546,7 +1553,7 @@
     const remove = () => act(pkg, "remove", { spec: e.spec }, () => status(t("{name} removed", { name: l?.name || pkg }), "ok"));
     if (ask) {
       // asked in the row, not a dialog: the user sees which go back
-      const yes = el("button", "text primary", t(ask === "move" ? "Move" : ask === "remove" ? "Remove" : "Switch off"));
+      const yes = el("button", "pm-act primary", t(ask === "move" ? "Move" : ask === "remove" ? "Remove" : "Switch off"));
       yes.onclick = () => { asking = null; ask === "move" ? move(cands[0]) : ask === "remove" ? remove() : off(); };
       const no = el("button", "text", t(ask === "move" ? "Not now" : "Cancel"));
       no.onclick = () => { asking = null; draw(); };
@@ -1618,7 +1625,7 @@
       editing = null;
       act(name(e.spec), "options", { spec: e.spec, options: v }, () => status(t("{name}'s options saved", { name: shownName(e) }), "ok"));
     };
-    const ok = el("button", "text primary", t("Save"));
+    const ok = el("button", "pm-act primary", t("Save"));
     ok.onclick = save;
     const no = el("button", "text", t("Cancel"));
     no.onclick = () => { editing = null; draw(); };
@@ -1971,7 +1978,7 @@
     ed.append(hd);
     const main = el("div", "pm-dbody");
     const sum = summary(l);
-    if (sum) main.append(el("p", "pm-dsum", sum));
+    if (sum) main.append(sumIn(el("p", "pm-dsum", sum), l));
     const facts = el("div", "pm-facts");
     const fact = (k, v) => { if (!v) return; const f = el("div", "pm-fact"); f.append(el("span", "k", k), typeof v === "string" ? el("span", "v", v) : v); facts.append(f); };
     fact(t("Version"), l.npm?.version && "v" + l.npm.version);
@@ -1981,6 +1988,9 @@
     const upd = el("span", "v", "…");
     fact(t("Updated"), upd);
     if (l.providers?.length) fact(t("Signs in to"), l.providers.join(t(", ")));
+    // an installed one's own Automatic updates switch (pluginupdates.js)
+    // and when it was last checked, with a Check of its own
+    import("./pluginupdates.js").then(() => pmAuto(fact, l.package, { entryOf, refresh, isPath, check: checkUpdates, busy: () => checking || busy.size, whyText }), () => {});
     main.append(facts);
     const links = el("div", "pm-links");
     const link = (label, href) => {

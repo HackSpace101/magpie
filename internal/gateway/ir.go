@@ -198,6 +198,9 @@ type Request struct {
 	// askedTTL is the longest TTL the request's own cache marks ask for
 	// (askedCacheTTL), "" for one that marks nothing or came in another API
 	askedTTL string
+	// bareTTL: askedTTL is five minutes only by marks that name no ttl
+	// (bareMarksNoPick)
+	bareTTL bool
 	// pickedTTL is the cache lifetime the user of the computer the
 	// request's Claude Code runs on picked, "default" for none, "" when
 	// unknown (claudeTTLOf)
@@ -597,6 +600,11 @@ type Usage struct {
 	// Upstream: the provider an aggregator says answered behind it
 	// (OpenRouter's "provider": DeepInfra, Novita …), when it says one
 	Upstream string `json:"upstream,omitempty"`
+	// Counted: the model the reply's usage says the request was counted
+	// against (a usage.quota.model, as WorkBuddy's), which may name
+	// another than Served: deepseek-v4.1-flash-economy for a reply whose
+	// chunks say deepseek-v4.1-flash. Told in the request's details only
+	Counted string `json:"counted,omitempty"`
 	// RequestID: the id the vendor gave the request, from its reply's
 	// headers (Claude Code's own for a subscription); ErrType: what a
 	// failed request's error body called the error
@@ -615,9 +623,10 @@ type Usage struct {
 	// conversation, which their own replies couldn't (cUsage's
 	// MagpieDeferred): billed with this one, never told as its prompt
 	Deferred *Usage `json:"deferred,omitempty"`
-	// Estimated is how much of Input and Output above is a plugin's
-	// estimate rather than its vendor's count (cUsage's MagpieEstimated,
-	// plugins#1615): told to the client, never booked (real, billed)
+	// Estimated is how much of the counts above is a plugin's estimate
+	// rather than its vendor's count (cUsage's MagpieEstimated,
+	// plugins#1615; aUsage's Estimated, its cache too, plugins#1917):
+	// told to the client, never booked (real, billed)
 	Estimated *Usage `json:"estimated,omitempty"`
 	// Credits is what the reply said the request cost in its plan's own
 	// credits, nil when it said none: WorkBuddy's usage.credit, the
@@ -688,6 +697,10 @@ func (u Usage) real() Usage {
 	if e := u.Estimated; e != nil {
 		u.Input = max(u.Input-e.Input, 0)
 		u.Output = max(u.Output-e.Output, 0)
+		// a window told as read or written (aUsage's Estimated)
+		u.CacheRead = max(u.CacheRead-e.CacheRead, 0)
+		u.CacheWrite = max(u.CacheWrite-e.CacheWrite, 0)
+		u.CacheWrite1h = min(u.CacheWrite1h, u.CacheWrite)
 		u.Estimated = nil
 	}
 	return u
@@ -759,6 +772,9 @@ func (u *Usage) add(v Usage) {
 	}
 	if v.Upstream != "" {
 		u.Upstream = v.Upstream
+	}
+	if v.Counted != "" {
+		u.Counted = v.Counted
 	}
 	if v.Tier != "" {
 		u.Tier = v.Tier

@@ -62,6 +62,10 @@ type Model struct {
 	Images bool `json:",omitempty"`
 	// ImageInput is the source's explicit answer; nil means it did not say.
 	ImageInput *bool `json:",omitempty"`
+	// ImageCountBudget is the least number of images one request may carry,
+	// from the user's provider limits: a model's own provider limit, or the
+	// least known limit among a group's current members. 0 is not known.
+	ImageCountBudget int `json:"-"`
 	// InputModalities and OutputModalities are what the model takes and
 	// gives (text, image, audio, video, pdf) as its source listed them;
 	// nil is not said. Images (and the user's override of it) still
@@ -454,6 +458,10 @@ type mdModel struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	ReleaseDate string `json:"release_date"`
+	// Status is models.dev's word on the model at this provider: "alpha",
+	// "beta", or "deprecated" for one the vendor has stopped serving
+	// (Deprecated)
+	Status string `json:"status"`
 	// Family is the line models.dev puts the model in (gpt-sol, mimo):
 	// the levels a new one it lists without any most likely takes
 	Family      string `json:"family"`
@@ -1017,6 +1025,16 @@ func Stale() bool {
 	}
 	st, err := os.Stat(src)
 	return err != nil || time.Since(st.ModTime()) > staleAfter
+}
+
+// Deprecated says models.dev marks the model deprecated at the provider:
+// OpenCode Go's hungerg-free, which Go answers 410 "Model hungerg-free has
+// been deprecated. Use step-5 instead." (plugins#1818). OpenCode's own
+// client leaves such a model out of its lists (models-dev.ts, status !==
+// "deprecated").
+func Deprecated(providerID, modelID string) bool {
+	m, ok := load()[providerID].Models[modelID]
+	return ok && m.Status == "deprecated"
 }
 
 // PriceOf is the list price of a models.dev provider's model, if known.

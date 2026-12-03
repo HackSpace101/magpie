@@ -120,6 +120,7 @@ func (l *Library) syncMCPOnly() *Result {
 		b = newBackups()
 	}
 	all := Targets()
+	l.twinsWhole(all)
 	for _, t := range all {
 		func() {
 			if claudeCode(t) {
@@ -174,7 +175,13 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	// a skill whose app moved it is followed first, for every agent to
 	// get the moved one (skill_moved.go)
 	// an edit made in a subagent's own file too (subagent_file.go)
-	steps := []func(*Library){func(l *Library) { l.followMovedSkills(); l.markDangling(); l.followSubagentFiles() }}
+	steps := []func(*Library){func(l *Library) {
+		l.twinsWhole(all) // agents reading one folder or file (twins.go)
+		l.followMovedSkills()
+		l.markDangling()
+		l.dropRemovedByCLI()
+		l.followSubagentFiles()
+	}}
 	for _, t := range all {
 		steps = append(steps, func(l *Library) {
 			if claudeCode(t) {
@@ -202,7 +209,11 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			l.syncMCP(t, b, res)
 			l.syncHooks(t, b, res)
 			l.syncEnv(t, b, res)
-			l.syncSkills(t, res, all)
+			if t.OMB != "" {
+				l.syncOMBSkills(t, res, all)
+			} else {
+				l.syncSkills(t, res, all)
+			}
 		})
 	}
 	// ~/.agents/skills first: an agent that reads it too gets no second
@@ -216,6 +227,12 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			case t.Desktop != nil:
 				if !first {
 					steps = append(steps, func(l *Library) { l.syncDesktopSkills(t, res) })
+				}
+			case t.OMB != "":
+				// after Claude Code's and Codex's, whose folders its
+				// entries name (ombFrom)
+				if !first {
+					steps = append(steps, func(l *Library) { l.syncOMBSkills(t, res, all) })
 				}
 			case (t.Skills != "" && realDir(t.Skills) == shared) == first:
 				steps = append(steps, func(l *Library) {
@@ -298,6 +315,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	if t.MCP == nil {
 		return
 	}
+	l.syncDesktopManaged(t, b, res)
 	id := t.Agent.ID
 	base := gatewayOf(t)
 	run := runsFor(t, base)
@@ -312,7 +330,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	a := l.applied(id)
 	// an agent given no server, with none of magpie's in it, isn't read:
 	// a file of its that can't be read is nothing the library did
-	if len(a.MCP) == 0 && len(a.ToolRules) == 0 && (t.Gone || !slices.ContainsFunc(l.MCP, func(s *Server) bool { return slices.Contains(s.Agents, id) })) {
+	if len(a.MCP) == 0 && len(a.ToolRules) == 0 && (t.Gone || !slices.ContainsFunc(l.MCP, func(s *Server) bool { return slices.Contains(s.Agents, id) && t.MCP.takes(s) })) {
 		return
 	}
 	how := toolsOffOf(t)
@@ -352,7 +370,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	hubbed := func(s *Server) bool { return hub != nil && inHub(s, id) }
 	var mine []string
 	for _, name := range a.MCP {
-		if s := l.server(name); s != nil && slices.Contains(s.Agents, id) && t.MCP.supports(s) == nil && !hubbed(s) {
+		if s := l.server(name); s != nil && slices.Contains(s.Agents, id) && t.MCP.supports(s) == nil && t.MCP.takes(s) && !hubbed(s) {
 			continue
 		}
 		if name == HubEntry && hub != nil {
@@ -390,7 +408,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	}
 	given := []*Server{}
 	for _, s := range l.MCP {
-		if slices.Contains(s.Agents, id) && !hubbed(s) {
+		if slices.Contains(s.Agents, id) && !hubbed(s) && t.MCP.takes(s) {
 			given = append(given, s)
 		}
 	}
@@ -515,9 +533,18 @@ type AgentView struct {
 	ProjectOff      bool     `json:"projectOff,omitempty"`
 	ProjectSkillOff bool     `json:"projectSkillOff,omitempty"`
 	SkillsAlso      []string `json:"skillsAlso,omitempty"`
-	Note            string   `json:"note,omitempty"`
-	NoSSE           bool     `json:"noSSE,omitempty"`
-	NoRemote        bool     `json:"noRemote,omitempty"`
+	// SameSkills and SameMCP are its twins (twins.go): the agents reading
+	// its very skills folder, or MCP file, which the page shows with it as
+	// one choice
+	SameSkills []string `json:"sameSkills,omitempty"`
+	SameMCP    []string `json:"sameMCP,omitempty"`
+	Note       string   `json:"note,omitempty"`
+	NoSSE      bool     `json:"noSSE,omitempty"`
+	NoRemote   bool     `json:"noRemote,omitempty"`
+	// CommandsOnly: it runs only a server it starts as a command, and
+	// keeps every remote one in a store of its own that magpie doesn't
+	// write (Claude Science, science.go)
+	CommandsOnly bool `json:"commandsOnly,omitempty"`
 	// NoEnvRefs: it reads no ${NAME} from its MCP config, so a server
 	// whose headers or environment have one isn't given to it (envref.go)
 	NoEnvRefs bool `json:"noEnvRefs,omitempty"`
@@ -531,11 +558,13 @@ type AgentView struct {
 	// Hub, with the MCP hub on, is "on" for an agent given magpie's one
 	// entry in place of its servers, or why it keeps theirs: no-remote
 	// (it reaches no server over HTTP), taken (a library server is called
-	// magpie) or own (it has an entry called magpie of its own); "" for one
-	// given none of the hub's servers
+	// magpie), own (it has an entry called magpie of its own) or unreadable
+	// (its MCP file could not be read), told before the first of the hub's
+	// servers is ticked for it too; "" for one given none of them that
+	// could take the entry
 	Hub string `json:"hub,omitempty"`
 	// SkillRouter, with the skill router on, is "on" for an agent whose
-	// skills folder is given magpie-skills, or why it keeps each skill's
+	// skills folder is given the router's skill, or why it keeps each skill's
 	// own link (routerWhy): copies, liveagent, shared, taken or own; or
 	// "none" for an agent whose folder takes it and has no skill to list
 	SkillRouter string `json:"skillRouter,omitempty"`
@@ -567,6 +596,11 @@ type AgentView struct {
 	// can't be shown or changed until the distro runs
 	Asleep string `json:"asleep,omitempty"`
 	Unseen bool   `json:"unseen,omitempty"`
+	// Elsewhere are the other computers syncing this library that the
+	// agent is on, not being on this one (elsewhere.go): it is listed by
+	// what its computer told of it, and what is ticked for it is given it
+	// there, at that computer's next sync; nothing is written here
+	Elsewhere []string `json:"elsewhere,omitempty"`
 }
 
 // ServerView is a library server, and what each agent it's on made of it.
@@ -663,6 +697,15 @@ type View struct {
 	Plugins     []PluginView `json:"plugins"`
 	Skills      []SkillView  `json:"skills"`
 	FoundSkills []FoundSkill `json:"foundSkills"`
+	// SameNameSkills are the agents' own skills by a name the library
+	// has a skill of too, which FoundSkills leaves out (skill_samename.go)
+	SameNameSkills []SameNameSkill `json:"sameNameSkills,omitempty"`
+	// NewFoundSkills are the names of those the page offers to take over
+	// in one click, and TakeOverAgents and TakeOverDirect what each is
+	// given then besides the agents that had it (skill_takeover.go)
+	NewFoundSkills []string `json:"newFoundSkills,omitempty"`
+	TakeOverAgents []string `json:"takeOverAgents,omitempty"`
+	TakeOverDirect bool     `json:"takeOverDirect,omitempty"`
 	// NewSkills are skills a check found its skills' repositories, or
 	// the folders they were added from, to have beside them since, to
 	// add or set aside
@@ -691,8 +734,12 @@ type View struct {
 	MCPHub  bool   `json:"mcpHub"`
 	HubPath string `json:"hubPath"`
 	// SkillRouter: the agents are given magpie's one skill, magpie-skills,
-	// listing their skills in place of a link of each (skill_router.go)
-	SkillRouter bool `json:"skillRouter"`
+	// listing their skills in place of a link of each (skill_router.go).
+	// SkillRouterName is that skill's name, and SkillRouterNamed whether
+	// the user gave it that name in place of magpie-skills
+	SkillRouter      bool   `json:"skillRouter"`
+	SkillRouterName  string `json:"skillRouterName"`
+	SkillRouterNamed bool   `json:"skillRouterNamed"`
 	// HubNote is what the router says of itself to the agents (settings'
 	// RouterNote), and HubName what it says with none: this computer's
 	// name, to an agent on another computer (gateway.hubWhere)
@@ -773,12 +820,26 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	// for the rest of the read to see the new one. Not for the answer to a
 	// change to the servers, which reads no skill: the next read does both
 	moved := kind != readMCP && l.followMovedSkills()
-	if kind != readMCP && (l.markDangling() || moved) {
+	dangling := kind != readMCP && l.markDangling()
+	// one `npx skills remove` took away goes from the library on its own
+	// (skill_dangling.go, #7226), and the agents' links to it with a sync
+	dropped := kind != readMCP && l.dropRemovedByCLI()
+	if dangling || moved || dropped {
 		forget()
 		forget = readParts()
 		if err := l.save(); err != nil {
 			return nil, err
 		}
+	}
+	if dropped {
+		forget()
+		forget = func() {}
+		res := l.sync()
+		if err := l.save(); err != nil {
+			return nil, err
+		}
+		problems = append(slices.Clone(problems), res.Problems...)
+		forget = readParts()
 	}
 	// a skill that went in beside itself before magpie told the two
 	// apart (skill_beside.go) is folded back on the next read, not only on
@@ -837,7 +898,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	// the agents are found once for the whole read: finding them looks
 	// through every agent's folders, in WSL too (#1624)
 	targets, asleep := targetsAsleep(false)
-	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, SharedSkills: l.SharedSkills, SharedDir: sharedSkillsDir(), AutoUpdateSkills: l.AutoUpdateSkills, MCPHub: l.MCPHub, SkillRouter: l.SkillRouter, HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), HubAllTools: settings.Shared().RouterAllTools, HubCode: !settings.Shared().RouterNoCode, HubFindsItself: hubFindsItself(), HubOnDemandOver: gateway.HubOnDemandOver, HubOnDemandQuery: gateway.HubOnDemandQuery, Partial: kind == readGlance}
+	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, SharedSkills: l.SharedSkills, SharedDir: sharedSkillsDir(), AutoUpdateSkills: l.AutoUpdateSkills, MCPHub: l.MCPHub, SkillRouter: l.SkillRouter, SkillRouterName: l.routerName(), SkillRouterNamed: l.SkillRouterName != "", HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), HubAllTools: settings.Shared().RouterAllTools, HubCode: !settings.Shared().RouterNoCode, HubFindsItself: hubFindsItself(), HubOnDemandOver: gateway.HubOnDemandOver, HubOnDemandQuery: gateway.HubOnDemandQuery, Partial: kind == readGlance}
 	if kind != readMCP {
 		v.Instructions = l.instructionsView(targets, asleep)
 	}
@@ -851,7 +912,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	}
 	for _, t := range targets {
 		av := AgentView{ID: t.Agent.ID, Name: t.Agent.Name, Icon: t.Agent.Icon, Instructions: t.Instructions, Skills: t.Skills,
-			SkillsAlso: t.SkillsAlso, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID), ProjectSubagents: ProjectSubagentsDir(t.Agent.ID), ProjectHooks: ProjectHooksFile(t.Agent.ID),
+			SkillsAlso: t.SkillsAlso, SameSkills: t.SameSkills, SameMCP: t.SameMCP, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID), ProjectSubagents: ProjectSubagentsDir(t.Agent.ID), ProjectHooks: ProjectHooksFile(t.Agent.ID),
 			ProjectInstructions: ProjectInstrFile(t.Agent.ID),
 			ProjectOff:          slices.Contains(projectOffAgents, t.Agent.ID), ProjectSkillOff: slices.Contains(projectSkillOffAgents, t.Agent.ID),
 			ProjectNoSSE: ProjectNoSSE(t.Agent.ID)}
@@ -885,6 +946,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			av.MCP = t.MCP.Path
 			av.NoSSE = t.MCP.supports(&Server{Transport: "sse"}) != nil
 			av.NoRemote = t.MCP.supports(&Server{Transport: "http"}) != nil
+			av.CommandsOnly = t.MCP.Format == fmtScience
 			av.NoEnvRefs = t.MCP.refsOf() == envSyntax{}
 			av.ToolsOff = toolsOffOf(t) != toolsNone
 			av.Startup = t.MCP.startupKey() != ""
@@ -893,11 +955,18 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 				if a == nil {
 					a = &Applied{}
 				}
-				entries, _ := t.MCP.entries()
-				if hs, why := l.hubFor(t, a, entries); hs != nil {
-					av.Hub = "on"
+				if entries, err := t.MCP.entries(); err == nil {
+					if hs, why := l.hubFor(t, a, entries); hs != nil {
+						av.Hub = "on"
+					} else if why != "" {
+						av.Hub = why
+					} else if slices.ContainsFunc(l.MCP, func(s *Server) bool { return inHub(s, t.Agent.ID) }) {
+						// before the first server is ticked for it, what would keep
+						// it off the router, so its chips agree with reach.takes
+						av.Hub = l.hubWhy(t, a, entries, l.hubServerFor(t))
+					}
 				} else {
-					av.Hub = why
+					av.Hub = hubUnreadable
 				}
 			}
 		}
@@ -922,6 +991,8 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	}
 	// an agent on another computer using the router (remote_agents.go)
 	v.Agents = append(v.Agents, l.remoteViews(v.Agents)...)
+	// an agent on another computer syncing this library (elsewhere.go)
+	v.Agents = append(v.Agents, l.elsewhereViews(v.Agents)...)
 	of := func(what string) map[string]string {
 		m := map[string]string{}
 		for _, p := range problems {
@@ -1055,6 +1126,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 		v.Skills[i].Behind = behind[v.Skills[i].Name]
 	}
 	v.FoundSkills = foundSkills(l)
+	v.SameNameSkills = sameNameSkills(l)
+	v.NewFoundSkills = l.newFound(v.FoundSkills)
+	v.TakeOverAgents, v.TakeOverDirect = l.takeOverDefaults()
 	return v, nil
 }
 
@@ -1101,10 +1175,15 @@ func SaveServer(old string, s Server) (*Result, error) {
 			// a Remote magpie's router stays its own while it is at the
 			// provider's address and key (bridge_mcp.go)
 			keptBridge(l.MCP[i], &s)
+			// its own icon is set by SetServerIcon alone
+			s.OwnIcon = l.MCP[i].OwnIcon
 			l.MCP = slices.Delete(l.MCP, i, i+1)
 			if old != s.Name {
 				l.renameProjectServers(old, s.Name)
 			}
+		}
+		if old == "" {
+			s.OwnIcon = ""
 		}
 		s.Agents = slices.Sorted(slices.Values(s.Agents))
 		l.MCP = append(l.MCP, &s)
@@ -1161,6 +1240,8 @@ func serversAgents(names, agents []string, on bool) (*Result, error) {
 		var r reach
 		if on {
 			r = reachNow(l)
+		} else {
+			agents = withTwins(agents, "mcp") // twins.go
 		}
 		for _, s := range l.MCP {
 			if names != nil && !slices.Contains(names, s.Name) {
@@ -1191,24 +1272,55 @@ func serversAgents(names, agents []string, on bool) (*Result, error) {
 type reach struct {
 	mcp    map[string]*mcpFile
 	shapes map[string]*shape
-	remote []string
-	order  []string // every agent it knows, as found
-	hub    bool
+	// away are the agents on another computer syncing this library
+	// (elsewhere.go), in shapes: a server kept to this one (Local) never
+	// reaches them
+	away     map[string]bool
+	remote   []string
+	order    []string // every agent it knows, as found
+	hub      bool
+	hubReady map[string]bool
 }
 
 func reachNow(l *Library) reach {
-	r := reach{mcp: map[string]*mcpFile{}, shapes: map[string]*shape{}, hub: l.MCPHub}
+	r := reach{mcp: map[string]*mcpFile{}, shapes: map[string]*shape{}, away: map[string]bool{}, hub: l.MCPHub, hubReady: map[string]bool{}}
 	ts, asleep := targetsAsleep(false)
 	for _, t := range ts {
 		if t.MCP != nil {
 			r.mcp[t.Agent.ID] = t.MCP
 			r.order = append(r.order, t.Agent.ID)
+			if l.MCPHub {
+				r.hubReady[t.Agent.ID] = false
+				a := l.Applied[t.Agent.ID]
+				if a == nil {
+					a = &Applied{}
+				}
+				if entries, err := t.MCP.entries(); err == nil {
+					r.hubReady[t.Agent.ID] = l.hubWhy(t, a, entries, l.hubServerFor(t)) == ""
+				}
+			}
 		}
 	}
 	for _, a := range asleep {
 		if sh := shapeOf(a); sh != nil {
 			r.shapes[a.ID] = sh
 			r.order = append(r.order, a.ID)
+			if l.MCPHub {
+				// a library server called magpie keeps it off the router
+				// too; its file isn't read, so the distro stays asleep
+				r.hubReady[a.ID] = l.server(HubEntry) == nil
+			}
+		}
+	}
+	for _, a := range awayAgents(func(id string) bool {
+		return r.mcp[id] != nil || r.shapes[id] != nil || slices.Contains(l.RemoteAgents, id)
+	}) {
+		id := a.ID
+		r.shapes[id] = a.Shape
+		r.away[id] = true
+		r.order = append(r.order, id)
+		if l.MCPHub {
+			r.hubReady[id] = l.server(HubEntry) == nil
 		}
 	}
 	for _, id := range l.RemoteAgents {
@@ -1221,6 +1333,9 @@ func reachNow(l *Library) reach {
 }
 
 func (r reach) takes(a string, s *Server) bool {
+	if r.away[a] && s.Local {
+		return false
+	}
 	if r.mcp[a] != nil && r.mcp[a].supports(s) == nil || r.shapes[a] != nil && r.shapes[a].reaches(s) ||
 		slices.Contains(r.remote, a) && inHub(s, a) {
 		return true
@@ -1228,6 +1343,9 @@ func (r reach) takes(a string, s *Server) bool {
 	// The router dials the server and expands its references in memory,
 	// so an agent need only support the router's HTTP entry (#5227)
 	if !r.hub || !inHub(s, a) {
+		return false
+	}
+	if ready, ok := r.hubReady[a]; ok && !ready {
 		return false
 	}
 	if f := r.mcp[a]; f != nil {

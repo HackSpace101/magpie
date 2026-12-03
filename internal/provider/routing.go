@@ -213,6 +213,9 @@ func SetKeepLogin(id string, keep bool) error {
 	if err := Save(*p); err != nil {
 		return err
 	}
+	// switching on again asks for the sign-in to be moved on: an account
+	// the user signed it in to by hand is held no longer (noteSignIn)
+	defer switchAskedFor(p.ID)
 	if chosen {
 		return signInToFirst(p.ID)
 	}
@@ -234,23 +237,59 @@ func SetSwitchOnly(id string, on bool) error {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
 	}
 	p.SwitchOnly = on
-	if !on {
+	if on {
+		// moving the sign-in is then all magpie is asked to do: an
+		// account the user signed it in to by hand is held no longer
+		defer switchAskedFor(p.ID)
+	}
+	if !on && agy {
 		// ticked again, it starts off: switching by itself is asked for
 		// each time (#1908)
 		p.AutoSwitch = false
 	}
+	if agy {
+		defer forgetAgyOn() // AgyOnHeld reads the keyring again once ticked
+	}
 	return Save(*p)
 }
 
-// SetAutoSwitch has magpie sign agy in to the next Antigravity CLI account
-// with room by itself when the one it is on runs low, or leave agy's
-// account to the user's pick, the default (Provider.AutoSwitch, #1908).
-// It acts under Only switch agy's sign-in alone, so it is turned on only
-// there.
+// AutoSwitchOn reports the automatic switch in force. Codex configurations
+// saved before #8542 had no explicit choice and keep #1907's automatic
+// switch. agy keeps its off-by-default choice (#1908).
+func (p Provider) AutoSwitchOn() bool {
+	if p.ID == "codex" {
+		return !p.AutoSwitchSet || p.AutoSwitch
+	}
+	return p.AutoSwitch
+}
+
+// codexAutoSwitchOn reports the automatic switch when Codex is in
+// SwitchOnly. Outside SwitchOnly, the ordinary failover and sign-in rules
+// are unchanged.
+func codexAutoSwitchOn() bool {
+	for _, p := range storedFile().Providers {
+		if p.ID == "codex" {
+			return !p.SwitchOnly || p.AutoSwitchOn()
+		}
+	}
+	return true
+}
+
+// SetAutoSwitch has magpie move Codex's sign-in, or sign agy in, to the
+// next account with room by itself. Codex's explicit choice also works as
+// an off switch under Only switch, while its account rows remain the
+// manual pick. agy keeps its #1908 off-by-default choice.
 func SetAutoSwitch(id string, on bool) error {
 	p, err := Find(id)
 	if err != nil {
 		return err
+	}
+	if p.ID == "codex" && p.Account != nil && p.Account.Agent == p.ID {
+		if on && !p.SwitchOnly {
+			return fmt.Errorf("turn on \"Only switch Codex's sign-in\" first: magpie switches Codex's account by itself only then")
+		}
+		p.AutoSwitch, p.AutoSwitchSet = on, true
+		return Save(*p)
 	}
 	if p.ID != agyCLIID || !p.IsPlugin() {
 		return fmt.Errorf("magpie switches no sign-in of %s's by itself this way", p.Name)
@@ -1011,13 +1050,29 @@ func (l Limit) expiring(u float64, now, ends time.Time) (pace float64, at time.T
 // with the plan's credits, while the extra credits in them run on to
 // their own ends: with the plan's spent, nothing of the 57% left is lost
 // at the reset a day away (yegetables, plugins#1731).
+//
+// Less than lostNothing of Unit is nothing: the used share and Outlasts
+// are two sums of the vendor's 8-decimal counts, read from two lists, and
+// a few millionths of a credit apart kept the reset as the renewal of an
+// account whose plan's credits were spent, every extra credit it had
+// left outlasting it, so Free quota by expiry kept it first beside
+// accounts whose plan's credits were still to lose at the same hour
+// (joeshen2021, plugins#1498).
 func (l Limit) atReset(u float64) float64 {
 	left := 100 - u
 	if l.Outlasts > 0 && l.Of > 0 {
 		left = max(0, left-100*l.Outlasts/l.Of)
+		if left*l.Of/100 < lostNothing {
+			left = 0
+		}
 	}
 	return left
 }
+
+// lostNothing is how little of a window's Unit, lost at its reset, is
+// taken as nothing (atReset): under a hundredth, what the vendor's own
+// panel rounds to.
+const lostNothing = 0.01
 
 // Allowances is each of an agent's accounts' allowance by user, as last
 // known, asked for again in the background when that was over a minute

@@ -27,13 +27,14 @@ import (
 // `magpie accounts alias <agent> <email> [<name>|--clear]`
 // `magpie accounts switch-only <codex|claude|agy-cli> [on|off]`
 // `magpie accounts auto-switch agy-cli [on|off]`
+// `magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]`
 // — the subscriptions magpie remembers, how much of each one's allowance is
 // used, and switching the agent between them.
 func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "discovery" {
 		return accountsDiscoveryCmd(args[2:])
 	}
-	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch agy-cli [on|off]"
+	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch agy-cli [on|off] | magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
 	agentID := func(s string) (string, error) {
 		switch strings.ToLower(s) {
 		case "claude", "cc":
@@ -122,6 +123,9 @@ func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "auto-switch" {
 		return autoSwitchCmd(args[2:])
 	}
+	if len(args) > 1 && args[1] == "signin" {
+		return appSignInCmd(args[2:])
+	}
 	if len(args) > 1 && args[1] == "import" {
 		return importAccounts(args[2:])
 	}
@@ -190,6 +194,11 @@ func accountsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		if id == "antigravity" && args[1] == "switch" {
+			if id, err = antigravitySwitched(); err != nil {
+				return err
+			}
+		}
 		if hasHost {
 			if id != "copilot" {
 				return fmt.Errorf("--host names a Copilot account's host\n%s", usage)
@@ -227,8 +236,20 @@ func accountsCmd(args []string) error {
 			return err
 		}
 		provider.NoteReordered(id)
+		if p, err := provider.Find(id); err == nil && id == provider.PluginID(provider.AgyCLIID) && p.SwitchOnly {
+			fmt.Println(green.Render("✓"), "agy is now signed in as", args[3], muted.Render("· the Antigravity app takes it when it starts again"))
+			return nil
+		}
 		if _, plug := provider.PluginOf(id); plug || id == "gemini" || id == "antigravity" || id == "copilot" {
 			fmt.Println(green.Render("✓"), "magpie now uses", args[3], "for", id)
+			if id == provider.PluginID(provider.AgyCLIID) {
+				// magpie's order only: agy and the app keep their sign-in (#1762)
+				fmt.Println(" ", muted.Render("agy and the Antigravity app stay signed in as they are; to switch them too: magpie accounts switch-only agy-cli on"))
+			}
+			if _, agy := provider.PluginOf(provider.PluginID(provider.AgyCLIID)); agy && id == "antigravity" {
+				// the withdrawn plugin's accounts: agy's are agy-cli's
+				fmt.Println(" ", muted.Render("agy keeps its own account; switch it with: magpie accounts switch agy-cli <email>"))
+			}
 			return nil
 		}
 		if id == "codex" && provider.CodexNoAccount != nil && provider.CodexNoAccount() {
@@ -266,12 +287,16 @@ func accountsCmd(args []string) error {
 	}
 	ls := provider.Logins(which)
 	rows := accountRows(ls, time.Now())
+	agyLine := agySignInLine(which, rows)
 	if asJSON {
 		b, _ := json.MarshalIndent(rows, "", "  ")
 		fmt.Println(string(b))
 		return nil
 	}
 	if len(ls) == 0 {
+		if agyLine != "" {
+			fmt.Println(agyLine)
+		}
 		fmt.Println(muted.Render("no accounts yet ·"), "add one: magpie accounts add <claude|codex|gemini|antigravity>")
 		return nil
 	}
@@ -318,9 +343,72 @@ func accountsCmd(args []string) error {
 		line += quotaReadingCell(r.AsOf, r.ReadAt, r.Windows)
 		fmt.Println(line)
 	}
+	if agyLine != "" {
+		fmt.Println(agyLine)
+	}
 	fmt.Println(faint.Render("  ● signed in · ○ takes over when it runs out · add one: magpie accounts add <agent> · switch: magpie accounts switch <agent> <email>"))
 	return nil
 }
+
+// agySignInLine is, for Antigravity's and agy-cli's accounts, the account
+// agy and the Antigravity app are really signed in to (agyOn), and rows
+// marked as it: magpie's list says only what magpie last did, and agy can
+// have been signed in to another account since, outside magpie (#1762).
+// The retired built-in's list serves nothing, so none of it is marked
+// signed in. "" when there is nothing to say: Only switch agy's sign-in
+// off, or the list's first is the one agy is on.
+func agySignInLine(which string, rows []accountRow) string {
+	agy := provider.PluginID(provider.AgyCLIID)
+	retired := false
+	if which == "antigravity" {
+		id, err := provider.AntigravitySwitchesAs()
+		retired = err != nil || id != "antigravity"
+	}
+	if which != agy && !retired {
+		return ""
+	}
+	on, where, err := agyOn()
+	if err != nil {
+		return "  " + muted.Render(fmt.Sprintf("magpie couldn't read which account agy is signed in to (%s: %v)", where, err))
+	}
+	first := ""
+	for i := range rows {
+		email, _, _ := strings.Cut(rows[i].User, " · ")
+		if rows[i].Active && first == "" {
+			first = rows[i].User
+		}
+		if on != "" && which == agy {
+			rows[i].Active = strings.EqualFold(strings.TrimSpace(email), on)
+		} else if retired {
+			rows[i].Active = false
+		}
+	}
+	switch {
+	case on == "":
+		return ""
+	case which == agy && first != "" && !strings.EqualFold(first, on):
+		return "  " + bold.Render("!") + fmt.Sprintf(" agy and the Antigravity app are signed in to %s (%s), not %s: signed in outside magpie", on, where, first)
+	case which == agy:
+		return ""
+	}
+	return "  " + muted.Render(fmt.Sprintf("agy and the Antigravity app are signed in to %s (%s) · switch it: magpie accounts switch agy-cli <email>", on, where))
+}
+
+// antigravitySwitched is the subscription `magpie accounts switch
+// antigravity` switches (provider.AntigravitySwitchesAs): agy-cli's once
+// the built-in is retired, whose list nothing reads (#1762), said so, so
+// that an account is looked for, and refused, among agy-cli's.
+func antigravitySwitched() (string, error) {
+	id, err := provider.AntigravitySwitchesAs()
+	if err != nil || id == "antigravity" {
+		return id, err
+	}
+	fmt.Println(muted.Render("Antigravity's accounts are agy-cli's: switching agy's sign-in (magpie accounts switch agy-cli <email>)"))
+	return id, nil
+}
+
+// agyOn is provider.AgyOn; tests stand in for agy's keyring.
+var agyOn = provider.AgyOn
 
 // accountRow is one account and its allowance, as `magpie accounts` shows it.
 type accountRow struct {
@@ -378,10 +466,12 @@ func accountRows(ls []provider.Login, now time.Time) []accountRow {
 		r := accountRow{Agent: l.Agent, User: l.User, Plan: l.Plan, Active: l.Active, On: l.On, Windows: []quotaSpan{}, Lapsed: l.Lapsed}
 		r.Seat = provider.SeatNameOf(l.Agent, l.User)
 		r.Alias = cmp.Or(provider.AccountLabelOf(l.Agent, l.User), r.Seat)
+		read := false
 		for user, q := range usage[l.Agent] {
 			if !strings.EqualFold(user, l.User) {
 				continue
 			}
+			read = true
 			// a Claude or Codex account's plan as its reading says, as the
 			// GUI names it: Codex's sign-in says the plan it was signed in
 			// on, not one upgraded since (CoderMaurice on X); a ChatGPT API
@@ -391,6 +481,10 @@ func accountRows(ls []provider.Login, now time.Time) []accountRow {
 				r.Plan = cmp.Or(q.Plan, r.Plan)
 			}
 			r.Error, r.Resets, r.AsOf, r.ReadAt, r.Balance = q.Error, q.Resets, q.AsOf, q.ReadAt, q.Balance
+			if q.Error == provider.ErrUsageNotAsked.Error() || q.Error == provider.ErrUsageNotOn {
+				// agy-cli's, read when asked: how to ask (agy_asked.go)
+				r.Error = provider.UsageUnread(l.Agent)
+			}
 			// a pool's own windows stand in for the models' drawing on it,
 			// as the usage page shows them
 			for _, w := range provider.PooledWindows(q.Windows) {
@@ -401,6 +495,10 @@ func accountRows(ls []provider.Login, now time.Time) []accountRow {
 				}
 				r.Windows = append(r.Windows, s)
 			}
+		}
+		if !read {
+			// no reading, as no one is asked for: say why (#1762)
+			r.Error = provider.UsageUnread(l.Agent)
 		}
 		rows = append(rows, r)
 	}
@@ -422,8 +520,10 @@ func quotaCell(w quotaSpan, now time.Time) string {
 	} else if w.Text {
 		// a row of text alone has no share to tell
 		cell = name + " " + w.Display
-	} else if w.Display != "" {
-		cell += " (" + w.Display + ")"
+	} else if c := (provider.QuotaWindow{Display: w.Display, Amount: w.Amount, Limit: w.Limit, Unit: w.Unit}).Count(false); c != "" {
+		// the window's own count, as the card says it: a ChatGPT seat's
+		// spend limit "12.34 / 100 USD" (#8431)
+		cell += " (" + c + ")"
 	}
 	if w.ResetsAt != nil {
 		if !w.ResetsAt.After(now) {
@@ -1282,6 +1382,56 @@ func autoSwitchCmd(args []string) error {
 		fmt.Println(green.Render("✓"), "when the account agy is on runs low, magpie signs agy in to the next Antigravity CLI account with room; while agy or the Antigravity app runs, it waits until they have quit")
 	} else {
 		fmt.Println(green.Render("✓"), "agy's account changes only when you pick one (magpie accounts switch agy-cli <email>)")
+	}
+	return nil
+}
+
+// appSignInCmd is `magpie accounts signin <workbuddy|workbuddy-ai>
+// [switch|forget <name>]`: the accounts the app has been signed in to,
+// which magpie keeps, and signing the app in to one of them again
+// (provider.SwitchAppSignIn); no request goes through magpie.
+func appSignInCmd(args []string) error {
+	const usage = "usage: magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
+	if len(args) != 1 && len(args) != 3 {
+		return fmt.Errorf("%s", usage)
+	}
+	id := strings.ToLower(args[0])
+	if id != "workbuddy" && id != "workbuddy-ai" {
+		return fmt.Errorf("%s", usage)
+	}
+	name := map[string]string{"workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI"}[id]
+	if len(args) == 1 {
+		ls := provider.AppSignIns(id)
+		if len(ls) == 0 {
+			fmt.Printf("magpie keeps no %s sign-in yet: sign in to %s, and each account it is signed in to is kept\n", name, name)
+			return nil
+		}
+		for _, l := range ls {
+			mark := "  "
+			if l.Active {
+				mark = green.Render("✓") + " "
+			}
+			note := ""
+			if l.Lapsed {
+				note = "  (sign-in required)"
+			}
+			fmt.Printf("%s%s%s\n", mark, l.User, note)
+		}
+		return nil
+	}
+	switch strings.ToLower(args[1]) {
+	case "switch":
+		if err := provider.SwitchAppSignIn(id, args[2]); err != nil {
+			return err
+		}
+		fmt.Println(green.Render("✓"), name, "is now signed in as", args[2]+"; magpie serves no requests on it")
+	case "forget":
+		if err := provider.ForgetAppSignIn(id, args[2]); err != nil {
+			return err
+		}
+		fmt.Println(green.Render("✓"), "magpie no longer keeps", args[2])
+	default:
+		return fmt.Errorf("%s", usage)
 	}
 	return nil
 }
